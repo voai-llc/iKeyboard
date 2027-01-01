@@ -4,6 +4,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
 import android.os.SystemClock
+import android.speech.RecognitionSupport
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.text.InputType
 import android.view.MotionEvent
 import android.view.View
@@ -18,6 +21,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSpeechRecognizer
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -201,6 +205,44 @@ class BoardTest {
             view.bar = typist.suggest(Typist.Spot("", "", false)); shot("lang-${l.code}")
         }
     }
+    @Test fun `Thai dictation requests offline recognition only for an installed model`() {
+        val mic = Dictation(edit.context, { null }) { _, _ -> }
+        for ((lang, installed) in listOf(Lang.TH to "th-TH", Lang.TH24 to "th", Lang.TH to "th_TH", Lang.TH24 to "en-US")) {
+            mic.start(lang)
+            val service = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+            service.triggerSupportResult(RecognitionSupport.Builder().addInstalledOnDeviceLanguage(installed)
+                .addOnlineLanguage("th-TH").build())
+            pause(1)
+            val intent = service.lastRecognizerIntent
+            assertEquals("th-TH", intent.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE))
+            assertEquals(installed != "en-US", intent.getBooleanExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false))
+            mic.stop()
+        }
+    }
+    @Test fun `Thai dictation handles missing and late support replies`() {
+        val mic = Dictation(edit.context, { null }) { _, _ -> }
+        mic.start(Lang.TH24)
+        val cancelled = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+        mic.stop()
+        mic.start(Lang.TH)
+        val current = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+        pause(1000)
+        assertNull(cancelled.lastRecognizerIntent)
+        val intent = current.lastRecognizerIntent
+        assertNotNull(intent)
+        current.triggerSupportResult(RecognitionSupport.Builder().addInstalledOnDeviceLanguage("th-TH").build())
+        pause(1)
+        assertSame(intent, current.lastRecognizerIntent)
+        assertFalse(intent.getBooleanExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false))
+        mic.stop()
+        mic.start(Lang.TH)
+        val unsupported = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+        unsupported.triggerSupportError(SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT)
+        pause(1)
+        assertNotNull(unsupported.lastRecognizerIntent)
+        mic.stop()
+    }
+
     @Test fun `Thai shift types Kedmanee characters and delete removes one mark`() {
         view.langs = listOf(Lang.EN, Lang.TH); tap("GLOBE")
         assertEquals(Shift.OFF, view.shift)
