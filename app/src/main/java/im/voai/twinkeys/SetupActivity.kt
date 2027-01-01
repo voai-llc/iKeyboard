@@ -65,7 +65,7 @@ class SetupActivity : Activity() {
     private fun build(force: Boolean = false) {
         val on = enabled(); val mine = chosen(); val mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val own = Click.entries.map { Sounds.name(this, settings, it) }
-        val now = "$on $mine $mic $own ${settings.theme}"
+        val now = "$on $mine $mic $own ${Settings.CHOICES.map { settings.at(it) }}"
         if (now == built && !force) return // Rebuilding would close the keyboard while you try it.
         built = now
         list.removeAllViews()
@@ -88,8 +88,20 @@ class SetupActivity : Activity() {
                     override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {} })
             })
         }
+        group("LOOK", "“Match Wallpaper” takes the color your phone made from your wallpaper. With Liquid Glass on, the app behind the keyboard shines through a little.") {
+            addView(Sample(this@SetupActivity, settings, dark))
+            choice(Settings.COLOR); choice(Settings.ACCENT)
+            choice(Settings.APPEARANCE)
+            if (android.os.Build.VERSION.SDK_INT >= 33) switch("Liquid Glass", Settings.GLASS)
+            choice(Settings.HEIGHT); choice(Settings.CORNERS); choice(Settings.LETTERS); choice(Settings.SYMBOLS)
+            switch("Bold Letters", Settings.BOLD)
+            row("Reset Look", "", true) { settings.plain(); build(true) }
+        }
+        group("BUTTONS", "The close button puts the keyboard away.") {
+            switch("Close Button", Settings.CLOSE); switch("Microphone Button", Settings.MIC); switch("Paste Button", Settings.PASTE)
+        }
         group("SOUNDS", "Add your own sound files and choose which keys use each one. Tap a key above to hear its sound or change it. WAV, MP3, M4A, OGG and CAF files work.") {
-            switch("Sound", Settings.SOUND); switch("Haptic", Settings.HAPTIC)
+            switch("Sound", Settings.SOUND); choice(Settings.VOLUME); switch("Haptic", Settings.HAPTIC); choice(Settings.BUZZ)
             for (k in Click.entries) row(k.title, own[k.ordinal]?.let { if (it.length > 16) it.take(15) + "…" else it } ?: "Built-in", false) { sound(k) }
             row("Add Sound Files…", "", true) { chooseFile(2, true) }
             if (own.any { it != null }) row("Use Built-in Sounds for All", "", true) { Sounds.reset(this@SetupActivity, settings); build() }
@@ -98,16 +110,12 @@ class SetupActivity : Activity() {
             for (l in Lang.entries) langSwitch(l)
         }
         group("TYPING", "Auto-Correction fixes whole words in English. In the other languages it only adds missing accents.") {
-            switch("Auto-Capitalization", Settings.CAPS); switch("Auto-Correction", Settings.CORRECT); switch("Predictive Text", Settings.PREDICT); switch("Show Predictions Inline", Settings.INLINE)
+            switch("Auto-Capitalization", Settings.CAPS); switch("Auto-Correction", Settings.CORRECT); switch("Predictive Text", Settings.PREDICT); choice(Settings.BAR); switch("Show Predictions Inline", Settings.INLINE)
             switch("Slide to Type", Settings.SLIDE)
             switch("Character Preview", Settings.PREVIEW); switch("“.” Shortcut", Settings.PERIOD); switch("Smart Punctuation", Settings.SMART)
         }
-        group("KEYBOARDS", if (android.os.Build.VERSION.SDK_INT < 33) null else if (windowManager.isCrossWindowBlurEnabled) "Live blur: available on this phone." else "Live blur: turned off by this phone right now. Battery saver turns it off, and some makers never allow it. The keyboard is see-through without blur instead.") {
-            switch("Fit to 38% of the Screen", Settings.SHORT); switch("Clipboard History", Settings.CLIPS); switch("Paste Button", Settings.PASTE)
-            if (android.os.Build.VERSION.SDK_INT >= 33) switch("Liquid Glass", Settings.GLASS)
-            row("Appearance", mapOf("auto" to "Automatic", "light" to "Light", "dark" to "Dark")[settings.theme]!!, false) {
-                settings.theme = when (settings.theme) { "auto" -> "light"; "light" -> "dark"; else -> "auto" }; build()
-            }
+        group("CLIPBOARD", if (android.os.Build.VERSION.SDK_INT < 33) null else if (windowManager.isCrossWindowBlurEnabled) "Live blur: available on this phone." else "Live blur: turned off by this phone right now. Battery saver turns it off, and some makers never allow it. The keyboard is see-through without blur instead.") {
+            switch("Clipboard History", Settings.CLIPS)
         }
         group("PRIVACY", "Learned words and copied text stay on this phone. Copied text is kept for a day, or as long as it is pinned. Passwords from password managers are skipped. When you dictate, your phone's speech service (usually Google's) hears you, and may use the internet.") {
             row("Reset Learned Words", "", true) {
@@ -142,11 +150,13 @@ class SetupActivity : Activity() {
             addView(TextView(context).apply { text = value; textSize = 17f; setTextColor(if (strong) blue else gray) })
         })
     }
-    private fun LinearLayout.switch(title: String, key: String) = switch(title, settings.on(key)) { settings.set(key, it); true }
+    private fun LinearLayout.switch(title: String, key: String) = switch(title, settings.on(key)) { settings.set(key, it); sample?.refresh(); true }
+    private val sample get() = list.findViewWithTag<Sample>("sample")
+    private fun LinearLayout.choice(c: Choice) = row(c.title, c.names[settings.at(c)] + "  ›", false) { startActivity(Intent(context, PickActivity::class.java).putExtra("choice", c.key)) }
     private fun LinearLayout.langSwitch(l: Lang) = switch(if (l.title == l.english) l.title else "${l.english} · ${l.title}", l in settings.langs) { on ->
         val left = settings.langs - l
         if (!on && left.isEmpty()) { Toast.makeText(context, "Keep at least one language on", Toast.LENGTH_SHORT).show(); false }
-        else { settings.langs = if (on) left + l else left; true }
+        else { settings.langs = if (on) left + l else left; sample?.refresh(); true }
     }
     /** [change] says whether the switch may move. */
     private fun LinearLayout.switch(title: String, on: Boolean, change: (Boolean) -> Boolean) {
@@ -157,6 +167,48 @@ class SetupActivity : Activity() {
             setOnClickListener { if (change(!s.on)) s.on = !s.on }
             addView(TextView(context).apply { text = title; textSize = 17f; setTextColor(ink) }, LinearLayout.LayoutParams(0, -2, 1f)); addView(s, LinearLayout.LayoutParams(62.dp(), 28.dp()))
         })
+    }
+
+    /** The keyboard as it will look, to see and not to type on. */
+    @android.annotation.SuppressLint("ViewConstructor")
+    private class Sample(c: Context, private val settings: Settings, private val night: Boolean) : android.widget.FrameLayout(c) {
+        private val board = BoardView(c, Nobody)
+        init {
+            tag = "sample"; importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            addView(board, LayoutParams(-1, -2).apply { topMargin = (-BoardView.HEAD * resources.displayMetrics.density).toInt() }); refresh()
+        }
+        fun refresh() {
+            board.canPaste = settings.on(Settings.PASTE); board.langs = settings.langs; board.dress(settings, night)
+            board.setup(settings.lang, Field.TEXT, board.langs.size > 1, Enter.SEND, 0); board.unlockShift()
+            board.bar = Suggest.bar(null, Learned(File(context.cacheDir, "none")), settings.lang, "", "", false, false, emptySet())
+        }
+        override fun dispatchTouchEvent(e: android.view.MotionEvent) = false
+    }
+    internal object Nobody : Host {
+        override fun click(kind: Click) {}
+        override fun text(s: String) {}
+        override fun space() {}
+        override fun enter() {}
+        override fun delete(step: Int) {}
+        override fun suggestion(index: Int) {}
+        override fun cursor(dx: Int, dy: Int) {}
+        override fun emoji(s: String) {}
+        override fun language(lang: Lang) {}
+        override fun hand(side: Int) {}
+        override fun mic() {}
+        override fun hide() {}
+        override fun selectAll() {}
+        override fun settings() {}
+        override fun otherKeyboards() {}
+        override fun recentEmoji() = emptyList<String>()
+        override fun deleted() {}
+        override fun drawn(line: List<FloatArray>, keys: Map<Char, FloatArray>, key: Float) {}
+        override fun clips() = emptyList<Clip>()
+        override fun paste(c: Clip) {}
+        override fun pasteLast() {}
+        override fun pin(c: Clip) {}
+        override fun dropClip(c: Clip?) {}
+        override fun resized() {}
     }
 
     /** An iPhone-style switch. */

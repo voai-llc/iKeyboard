@@ -5,22 +5,45 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 
-/** Light colours are sampled from Apple's guide pictures. */
-class Look(val dark: Boolean) {
-    val panel = if (dark) 0xFF1C1C1E.toInt() else 0xFFE2E3E8.toInt()
+/** Light colours are sampled from Apple's guide pictures. [tint] colours the whole keyboard, [accent] replaces the blue. */
+class Look(val dark: Boolean, private val tint: Int? = null, accent: Int? = null, black: Boolean = false) {
+    private fun mix(a: Int, much: Float): Int {
+        val t = tint ?: return a
+        fun part(s: Int) = ((a shr s and 255) * (1 - much) + (t shr s and 255) * much).toInt() shl s
+        return (a and 0xFF000000.toInt()) or part(16) or part(8) or part(0)
+    }
+    val panel = if (black) 0xFF000000.toInt() else if (dark) mix(0xFF1C1C1E.toInt(), .26f) else mix(0xFFE2E3E8.toInt(), .30f)
     val edge = if (dark) 0x26FFFFFF else 0x66FFFFFF
-    val key = if (dark) 0xFF404042.toInt() else 0xFFFFFFFF.toInt()
-    val held = if (dark) 0xFF2C2C2E.toInt() else 0xFFDDDEE3.toInt()
+    val key = if (black) 0xFF2A2A2C.toInt() else if (dark) mix(0xFF404042.toInt(), .32f) else mix(0xFFFFFFFF.toInt(), .05f)
+    val held = if (black) 0xFF161618.toInt() else if (dark) mix(0xFF2C2C2E.toInt(), .28f) else mix(0xFFDDDEE3.toInt(), .36f)
     val ink = if (dark) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
     val soft = if (dark) 0xFFD5D5DA.toInt() else 0xFF2A2A2D.toInt()
     val faint = if (dark) 0xFF8E8E93.toInt() else 0xFFADAEB4.toInt()
     val line = if (dark) 0x33FFFFFF else 0x24000000
-    val bubble = if (dark) 0xFF505053.toInt() else 0xFFFFFFFF.toInt()
-    val pick = if (dark) 0xFF77777B.toInt() else 0xFFDDDDE2.toInt()
-    val pill = if (dark) 0xFF404042.toInt() else 0xFFFFFFFF.toInt()
-    val menu = if (dark) 0xFF2F2F32.toInt() else 0xFFFAFAFC.toInt()
+    val bubble = if (dark) mix(0xFF505053.toInt(), .32f) else mix(0xFFFFFFFF.toInt(), .05f)
+    val pick = if (dark) mix(0xFF77777B.toInt(), .32f) else mix(0xFFDDDDE2.toInt(), .36f)
+    val pill = key
+    val menu = if (dark) mix(0xFF2F2F32.toInt(), .22f) else mix(0xFFFAFAFC.toInt(), .06f)
     val veil = if (dark) 0x33FFFFFF else 0x1F1C1C30
-    val blue = if (dark) 0xFF0091FF.toInt() else 0xFF0088FF.toInt()
+    val blue = accent ?: if (dark) 0xFF0091FF.toInt() else 0xFF0088FF.toInt()
+    /** What the glass panel is made of. Light is darker than it should look, so that over a white app it comes out as Apple's grey. */
+    fun tone(live: Boolean) = if (dark) panel else mix(if (live) 0xFFD3D4DC.toInt() else 0xFFDEDFE4.toInt(), .34f)
+    /** Behind the letter that floats over its key, and behind menus. */
+    val float = if (dark) mix(0xFF3A3A3E.toInt(), .28f) else mix(0xFFFFFFFF.toInt(), .05f)
+
+    companion object {
+        /** In the order of [Settings.COLOR] after Classic, Match Wallpaper and Black, and of [Settings.ACCENT] after Automatic. */
+        val TINTS = listOf(0xFF0A84FF, 0xFF7A5CFF, 0xFFFF4F8B, 0xFFF0443E, 0xFFFF8A1F, 0xFF22B455).map { it.toInt() }
+        /** The phone's own colour, taken from its wallpaper. */
+        fun wallpaper(c: android.content.Context) = if (android.os.Build.VERSION.SDK_INT >= 31) c.getColor(android.R.color.system_accent1_500) else null
+        fun of(c: android.content.Context, s: Settings, night: Boolean): Look {
+            val color = s.at(Settings.COLOR); val black = color == 2
+            val dark = black || when (s.theme) { "light" -> false; "dark" -> true; else -> night }
+            val tint = when (color) { 0, 2 -> null; 1 -> wallpaper(c); else -> TINTS[color - 3] }
+            val accent = when (val a = s.at(Settings.ACCENT)) { 0 -> tint; 1 -> null; TINTS.size + 1 -> 0xFF76767C.toInt(); else -> TINTS[a - 1] }
+            return Look(dark, tint, accent, black)
+        }
+    }
 }
 
 /** Icons drawn by hand, in points around (0, 0). */
@@ -94,6 +117,34 @@ class Icons {
         r.set(-4.2f, -13.6f, 4.2f, 4.6f); c.drawRoundRect(r, 4.2f, 4.2f, p)
         path.moveTo(-8.7f, -1.6f); path.lineTo(-8.7f, .6f); path.cubicTo(-8.7f, 5.8f, -5f, 9f, 0f, 9f); path.cubicTo(5f, 9f, 8.7f, 5.8f, 8.7f, .6f); path.lineTo(8.7f, -1.6f)
         c.drawPath(path, p); c.drawLine(0f, 9f, 0f, 13.4f, p); c.drawLine(-5.6f, 13.4f, 5.6f, 13.4f, p)
+    }
+
+    /** A keyboard with an arrow under it: puts the keyboard away. */
+    fun hide(c: Canvas, x: Float, y: Float, color: Int) = draw(c, x, y, 1f, color, 1.75f) {
+        r.set(-13.4f, -11.6f, 13.4f, 4.6f); c.drawRoundRect(r, 3.4f, 3.4f, p)
+        path.moveTo(-4.4f, 9f); path.lineTo(0f, 12.8f); path.lineTo(4.4f, 9f); c.drawPath(path, p)
+        c.drawLine(-4.6f, .4f, 4.6f, .4f, p); p.style = Paint.Style.FILL
+        for (i in 0..3) { c.drawCircle(-7.8f + i * 5.2f, -7.2f, 1.15f, p) }
+        for (i in 0..3) { c.drawCircle(-7.8f + i * 5.2f, -3.4f, 1.15f, p) }
+    }
+
+    fun tool(c: Canvas, t: Tool, x: Float, y: Float, color: Int, hand: Int) = when (t) {
+        Tool.CLIPBOARD -> clipboard(c, x, y, color, .82f)
+        Tool.HAND -> board(c, x, y, color, hand)
+        Tool.LEFT, Tool.RIGHT -> draw(c, x, y, 1f, color, 1.8f) {
+            val s = if (t == Tool.LEFT) -1f else 1f
+            c.drawLine(-8f, 0f, 8f, 0f, p); path.moveTo(2.4f * s, -5.6f); path.lineTo(8f * s, 0f); path.lineTo(2.4f * s, 5.6f); c.drawPath(path, p)
+        }
+        // A corner frame around an A.
+        Tool.ALL -> draw(c, x, y, 1f, color, 1.7f) {
+            for (a in listOf(-1f, 1f)) for (b in listOf(-1f, 1f)) { path.moveTo(a * 10f, b * 5.6f); path.lineTo(a * 10f, b * 10f); path.lineTo(a * 5.6f, b * 10f) }
+            c.drawPath(path, p); path.rewind(); path.moveTo(-4.3f, 5f); path.lineTo(0f, -5.4f); path.lineTo(4.3f, 5f); c.drawPath(path, p); c.drawLine(-2.8f, 1.6f, 2.8f, 1.6f, p)
+        }
+        // Two sliders, like on a mixing desk.
+        Tool.SETTINGS -> draw(c, x, y, 1f, color, 1.75f) {
+            c.drawLine(-10f, -4.6f, .4f, -4.6f, p); c.drawLine(7.2f, -4.6f, 10f, -4.6f, p); c.drawCircle(3.8f, -4.6f, 3.3f, p)
+            c.drawLine(-10f, 4.6f, -7.2f, 4.6f, p); c.drawLine(-.4f, 4.6f, 10f, 4.6f, p); c.drawCircle(-3.8f, 4.6f, 3.3f, p)
+        }
     }
 
     fun clipboard(c: Canvas, x: Float, y: Float, color: Int, s: Float = 1f) = draw(c, x, y, s, color, 1.65f) {

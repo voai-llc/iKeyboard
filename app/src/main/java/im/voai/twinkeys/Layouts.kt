@@ -1,6 +1,6 @@
 package im.voai.twinkeys
 
-enum class Kind { CHAR, SHIFT, DELETE, LAYER, EMOJI, SPACE, RETURN, GLOBE, MIC }
+enum class Kind { CHAR, SHIFT, DELETE, LAYER, EMOJI, SPACE, RETURN, GLOBE, MIC, HIDE }
 enum class Layer { LETTERS, NUMBERS, SYMBOLS, PAD, PAD_SYMBOLS, EMOJI, CLIPS }
 private const val QWERTY = "qwertyuiop asdfghjkl zxcvbnm"
 /** [title] is shown in the globe menu, [mark] on the space bar. [near] letters come first when a key is held. [fixes]: whole words may be corrected, and not only accents. */
@@ -86,9 +86,13 @@ class Board(val keys: List<Key>, val m: Metrics) {
 object Layouts {
     private val numbers = listOf("1234567890", "-/:;()$&@\"")
     private val symbols = listOf("[]{}#%^*+=", "_\\|~<>€£¥•")
+    // The same places as on Google's keyboard.
+    private val gNumbers = listOf("1234567890", "@#$\u005f&-+()/", "*\"':;!?")
+    private val gNumbersAr = listOf("١٢٣٤٥٦٧٨٩٠", "@#$\u005f&-+()/", "*\"':؛!؟")
+    private val gSymbols = listOf("~`|•√π÷×§∆", "£¢€¥^°={}\\", "%©®™✓[]")
     private val numbersAr = listOf("١٢٣٤٥٦٧٨٩٠", "-/:؛()$&@\"")
 
-    fun build(layer: Layer, lang: Lang, field: Field, globe: Boolean, m: Metrics): Board {
+    fun build(layer: Layer, lang: Lang, field: Field, globe: Boolean, m: Metrics, mic: Boolean = true, close: Boolean = true, gboard: Boolean = false): Board {
         val keys = ArrayList<Key>()
         val usable = m.width - 2 * m.side + m.gapX
         fun unit(columns: Int) = usable / columns
@@ -116,12 +120,19 @@ object Layouts {
             put(Kind.DELETE, "", 3, 2f, 1f, u)
             // iPhones have nothing here. Android forms often need a way to go on to the next field.
             strip(Kind.RETURN, m.width - 42.5f * m.scale)
+            if (close) strip(Kind.HIDE, m.width - 96.5f * m.scale)
             return Board(keys, m)
         }
 
         val u = unit(10)
         when (layer) {
-            Layer.NUMBERS, Layer.SYMBOLS -> {
+            Layer.NUMBERS, Layer.SYMBOLS -> if (gboard) {
+                val num = layer == Layer.NUMBERS
+                val set = if (!num) gSymbols else if (lang == Lang.AR) gNumbersAr else gNumbers
+                line(set[0], 0, 0f, u); line(set[1], 1, 0f, u)
+                put(Kind.LAYER, if (num) "=\\<" else if (lang == Lang.AR) "؟١٢٣" else "?123", 2, 0f, 1.5f, u, if (num) Layer.SYMBOLS else Layer.NUMBERS)
+                line(set[2], 2, 1.5f, u); put(Kind.DELETE, "", 2, 8.5f, 1.5f, u)
+            } else {
                 val num = layer == Layer.NUMBERS
                 val set = if (!num) symbols else if (lang == Lang.AR) numbersAr else numbers
                 line(set[0], 0, 0f, u); line(set[1], 1, 0f, u)
@@ -141,18 +152,23 @@ object Layouts {
             }
         }
         val letters = layer == Layer.LETTERS
-        val modeName = if (!letters) (if (lang == Lang.AR) "أ ب ج" else if (lang == Lang.RU) "АБВ" else "ABC") else if (lang == Lang.AR) "١٢٣" else "123"
+        val modeName = if (!letters) (if (lang == Lang.AR) "أ ب ج" else if (lang == Lang.RU) "АБВ" else "ABC") else if (lang == Lang.AR) "١٢٣" else if (gboard) "?123" else "123"
         val mode = if (letters) Layer.NUMBERS else Layer.LETTERS
-        if (globe) { put(Kind.LAYER, modeName, 3, 0f, 1.25f, u, mode); put(Kind.EMOJI, "", 3, 1.25f, 1.25f, u) }
+        if (gboard && !letters) {
+            val num = layer == Layer.NUMBERS
+            put(Kind.LAYER, modeName, 3, 0f, 1.5f, u, mode); put(Kind.CHAR, if (!num) "<" else if (lang == Lang.AR) "،" else ",", 3, 1.5f, 1f, u)
+            put(Kind.SPACE, "", 3, 2.5f, 4f, u); put(Kind.CHAR, if (num) "." else ">", 3, 6.5f, 1f, u)
+        } else if (globe) { put(Kind.LAYER, modeName, 3, 0f, 1.25f, u, mode); put(Kind.EMOJI, "", 3, 1.25f, 1.25f, u) }
         else put(Kind.LAYER, modeName, 3, 0f, 2.5f, u, mode)
-        when (field) {
+        if (!gboard || letters) when (field) {
             Field.EMAIL -> { put(Kind.SPACE, "", 3, 2.5f, 3f, u); put(Kind.CHAR, "@", 3, 5.5f, 1f, u); put(Kind.CHAR, ".", 3, 6.5f, 1f, u) }
             Field.URL -> { put(Kind.SPACE, "", 3, 2.5f, 3f, u); put(Kind.CHAR, "/", 3, 5.5f, 1f, u); put(Kind.CHAR, ".", 3, 6.5f, 1f, u) }
             else -> put(Kind.SPACE, "", 3, 2.5f, 5f, u)
         }
         put(Kind.RETURN, "", 3, 7.5f, 2.5f, u)
         strip(if (globe) Kind.GLOBE else Kind.EMOJI, 41.8f * m.scale)
-        strip(Kind.MIC, m.width - 42.5f * m.scale)
+        if (mic) strip(Kind.MIC, m.width - 42.5f * m.scale)
+        if (close) strip(Kind.HIDE, m.width - (if (mic) 96.5f else 42.5f) * m.scale)
         return Board(keys, m)
     }
 

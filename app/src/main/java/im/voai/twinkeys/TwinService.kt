@@ -59,6 +59,7 @@ class TwinService : InputMethodService(), Host {
             if (message != null) Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         }
         forgot = settings.store.getInt("forget", 0)
+        settings.store.registerOnSharedPreferenceChangeListener(watch)
         work.execute { EmojiData.load(this) }
         loadWords(settings.lang)
     }
@@ -111,16 +112,13 @@ class TwinService : InputMethodService(), Host {
         started = true; capital = null
         dictation.stop(); sounds.refresh(); sounds.wake()
         settings.store.getInt("forget", 0).let { if (it != forgot) { forgot = it; learned.values.forEach { l -> l.forget() } } }
-        val dark = when (settings.theme) { "light" -> false; "dark" -> true; else -> resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES }
-        v.look = Look(dark); v.preview = settings.on(Settings.PREVIEW)
-        val light = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-        window.window?.insetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
+        dress(v); v.preview = settings.on(Settings.PREVIEW)
         glass?.let { g ->
             g.show(settings.on(Settings.GLASS)); blur?.on = settings.on(Settings.GLASS)
         }
         // Hides the arrow and keyboard buttons that Android draws over a keyboard (Android 14 and newer).
         window.window?.insetsController?.hide(WindowInsets.Type.captionBar())
-        v.low = settings.on(Settings.SHORT); clips.look()
+        clips.look()
         typist.start(info); loadWords(settings.lang)
         v.slide = settings.on(Settings.SLIDE) && typist.wordy
         v.langs = settings.langs
@@ -128,6 +126,16 @@ class TwinService : InputMethodService(), Host {
         val offer = clips.fresh
         v.unlockShift(); v.bar = emptyList(); refresh(); cursorAt = info.initialSelStart; watchCursor()
         v.offer = offer; canPaste() // Typing puts the suggestions back.
+    }
+    private fun dress(v: BoardView) {
+        v.dress(settings, resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
+        val light = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        window.window?.insetsController?.setSystemBarsAppearance(if (v.look.dark) 0 else light, light)
+    }
+    /** The look was changed while the keyboard is open, in our own settings. Android keeps only a weak hold on this, so it needs a name. */
+    private val watch = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        val v = view
+        if (v != null && started && key in Settings.LIVE) { dress(v); v.setup(v.lang, v.field, v.globe, v.enter, v.hand); refresh(late = true) }
     }
     private fun canPaste() { view?.canPaste = settings.on(Settings.PASTE) && clips.any }
 
@@ -143,9 +151,10 @@ class TwinService : InputMethodService(), Host {
         else -> Field.TEXT
     }
 
-    override fun onUpdateCursorAnchorInfo(info: CursorAnchorInfo) { anchor = info; placeGhost() }
+    override fun onUpdateCursorAnchorInfo(info: CursorAnchorInfo) { anchor = info; gauge.add(info); placeGhost() }
+    private val gauge = Gauge()
     private fun watchCursor() {
-        anchor = null
+        anchor = null; gauge.clear()
         if (!settings.on(Settings.INLINE) || !typist.wordy) return
         val c = currentInputConnection ?: return
         val mode = InputConnection.CURSOR_UPDATE_MONITOR or InputConnection.CURSOR_UPDATE_IMMEDIATE
@@ -159,14 +168,14 @@ class TwinService : InputMethodService(), Host {
         val e = ending; val a = anchor
         if (e == null || a == null) { v.ghost = null; return }
         val at = IntArray(2); v.getLocationOnScreen(at)
-        v.ghost = Ghost.place(a, cursorAt, e.first, e.second, at[0], at[1], v.width, v.panelTopPx, resources.displayMetrics.density)
+        v.ghost = Ghost.place(a, cursorAt, e.first, e.second, at[0], at[1], v.width, v.panelTopPx, resources.displayMetrics.density, gauge, resources.configuration.fontScale)
     }
 
     override fun onFinishInputView(finishing: Boolean) {
         super.onFinishInputView(finishing); started = false; erasing = false; ending = null; anchor = null; view?.ghost = null
         dictation.stop(); view?.reset(); val all = learned.values.toList(); work.execute { all.forEach { it.save() } }
     }
-    override fun onDestroy() { owner?.close(); clips.close(); dictation.stop(); sounds.close(); work.shutdown(); super.onDestroy() }
+    override fun onDestroy() { settings.store.unregisterOnSharedPreferenceChangeListener(watch); owner?.close(); clips.close(); dictation.stop(); sounds.close(); work.shutdown(); super.onDestroy() }
 
     override fun onUpdateSelection(os: Int, oe: Int, s: Int, e: Int, cs: Int, ce: Int) { super.onUpdateSelection(os, oe, s, e, cs, ce); cursorAt = if (s == e) s else -2; if (!erasing) refresh(late = true) }
 
@@ -253,6 +262,8 @@ class TwinService : InputMethodService(), Host {
         }
     }
 
+    override fun hide() { dictation.stop(); requestHideSelf(0) }
+    override fun selectAll() { dictation.stop(); currentInputConnection?.performContextMenuAction(android.R.id.selectAll) }
     override fun mic() {
         if (dictation.on) return dictation.stop()
         if (dictation.possible() && dictation.allowed()) return dictation.start(typist.lang)

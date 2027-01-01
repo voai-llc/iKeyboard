@@ -31,6 +31,8 @@ class BoardTest {
     private lateinit var typist: Typist
     private lateinit var settings: Settings
     private val clicks = ArrayList<Click>()
+    private var hidden = 0
+    private var opened = 0
     private val clipList = arrayListOf(Clip("See you at 7 by the old gate", 0, true), Clip("https://example.com/a/very/long/address/that/does/not/fit", 0, false), Clip("مرحبا كيف حالك", 0, false))
     private val d = 3f
 
@@ -46,7 +48,9 @@ class BoardTest {
         override fun language(lang: Lang) { typist.lang = lang; typist.words = words(lang); view.setup(lang, view.field, view.globe, view.enter, view.hand); after() }
         override fun hand(side: Int) { view.setup(view.lang, view.field, view.globe, view.enter, side); after() }
         override fun mic() {}
-        override fun settings() {}
+        override fun hide() { hidden++ }
+        override fun selectAll() { edit.selectAll() }
+        override fun settings() { opened++ }
         override fun otherKeyboards() {}
         override fun recentEmoji() = settings.recent
         override fun drawn(line: List<FloatArray>, keys: Map<Char, FloatArray>, key: Float) { val g = Swipe.guess(typist.words!!, line, keys, key, 4); if (g.isNotEmpty()) typist.draw(g, view.shift); after() }
@@ -219,6 +223,75 @@ class BoardTest {
             val g = Swipe.guess(words(l), line, keys.associate { it.text[0] to floatArrayOf(it.cx, it.cy) }, keys[1].cx - keys[0].cx, 4); assertTrue("$l $w $g", w in g.take(2).map { l.down(it) })
         }
     }
+    @Test fun `the close button`() {
+        tap("HIDE"); assertEquals(1, hidden); assertEquals("", got); val x = find("MIC").cx - find("HIDE").cx; assertTrue("$x", x in 48f..62f)
+        // Each icon answers up to the middle between the two.
+        assertEquals(Kind.MIC, view.board.at(find("MIC").cx - 20, find("MIC").cy)?.kind); assertEquals(Kind.HIDE, view.board.at(find("HIDE").cx + 20, find("MIC").cy)?.kind)
+        field(InputType.TYPE_CLASS_PHONE, kind = Field.PHONE); tap("HIDE"); assertEquals(2, hidden); shot("close-phone")
+        settings.set(Settings.MIC, false); view.dress(settings, false); field(InputType.TYPE_CLASS_TEXT); assertTrue(view.board.keys.none { it.kind == Kind.MIC }); tap("HIDE"); assertEquals(3, hidden)
+        settings.set(Settings.CLOSE, false); view.dress(settings, false); field(InputType.TYPE_CLASS_TEXT); assertTrue(view.board.keys.none { it.kind == Kind.HIDE })
+    }
+    @Test fun `looks to choose from`() {
+        fun wear(vararg c: Pair<Choice, Int>, night: Boolean = false) { settings.plain(); pause(10); c.forEach { settings.choose(it.first, it.second) }; view.dress(settings, night); view.setup(Lang.EN, Field.TEXT, true, Enter.SEND, 0); view.unlockShift(); after() }
+        fun light(c: Int) = androidLuminance(c)
+        for (night in listOf(false, true)) for (i in Settings.COLOR.names.indices) for (a in Settings.ACCENT.names.indices) {
+            wear(Settings.COLOR to i, Settings.ACCENT to a, night = night); val l = view.look
+            fun contrast(x: Int, y: Int) = (maxOf(light(x), light(y)) + .05) / (minOf(light(x), light(y)) + .05)
+            assertTrue("$i $night letters ${contrast(l.ink, l.key)}", contrast(l.ink, l.key) > 6); assertTrue("$i $night panel", contrast(l.soft, l.panel) > 5)
+            assertEquals(i == 2 || night, l.dark)
+            if (a == 0) shot("look-$i-${if (night) "dark" else "light"}")
+        }
+        wear(); assertEquals(Look(false).panel, view.look.panel); assertEquals(0xFFE2E3E8.toInt(), view.look.panel); assertEquals(0xFF0088FF.toInt(), view.look.blue)
+        for ((i, s) in Settings.SHARES.withIndex()) { wear(Settings.HEIGHT to i); assertEquals(852 * s, view.heightPt - BoardView.HEAD, 1.5f); assertTrue(view.board.m.keyH > 32) }
+        wear(Settings.HEIGHT to 4); assertFalse(view.low); settings.choose(Settings.HEIGHT, 1); settings.store.edit().remove("height").putBoolean("short", false).commit(); assertEquals(4, settings.at(Settings.HEIGHT))
+        wear(Settings.CORNERS to 2, Settings.LETTERS to 2, Settings.HEIGHT to 2, Settings.COLOR to 5); shot("look-round"); settings.set(Settings.BOLD, true); settings.choose(Settings.CORNERS, 0); view.dress(settings, true); shot("look-bold")
+    }
+    @Test fun `symbols in the places of gboard`() {
+        settings.choose(Settings.SYMBOLS, 1); view.dress(settings, false); view.setup(Lang.EN, Field.TEXT, true, Enter.RETURN, 0); view.unlockShift(); layout()
+        fun row(n: Int) = view.board.keys.filter { it.row == n && !it.strip }.sortedBy { it.x }.joinToString(" ") { if (it.kind == Kind.CHAR || it.kind == Kind.LAYER) it.text else it.kind.name }
+        tap("?123"); shot("gboard-1"); assertEquals(listOf("1 2 3 4 5 6 7 8 9 0", "@ # $ _ & - + ( ) /", "=\\< * \" ' : ; ! ? DELETE", "ABC , SPACE . RETURN"), (0..3).map(::row))
+        tap("@"); tap("&"); tap("?"); tap(","); assertEquals("@&?,", got)
+        tap("=\\<"); shot("gboard-2"); assertEquals(listOf("~ ` | • √ π ÷ × § ∆", "£ ¢ € ¥ ^ ° = { } \\", "?123 % © ® ™ ✓ [ ] DELETE", "ABC < SPACE > RETURN"), (0..3).map(::row))
+        tap("π"); tap("✓"); tap("<"); assertEquals("@&?,π✓<", got); tap("?123"); assertEquals(Layer.NUMBERS, view.layer); tap("ABC"); assertEquals(Layer.LETTERS, view.layer)
+        for (l in listOf(Layer.NUMBERS, Layer.SYMBOLS)) for (lang in listOf(Lang.EN, Lang.AR)) for (r in 0..3) {
+            val k = Layouts.build(l, lang, Field.EMAIL, true, Metrics(393f, false), gboard = true).keys.filter { it.row == r && !it.strip }.sortedBy { it.x }
+            k.zipWithNext { a, b -> assertEquals("$l $lang $r ${a.text} ${b.text}", 6.15f, b.x - a.x - a.w, .1f) }; assertEquals(393f - 6.2f, k.last().x + k.last().w, .1f)
+        }
+    }
+    @Test fun `no bar or tools without predictions`() {
+        fun wear(i: Int, night: Boolean = false, field: Field = Field.TEXT) { settings.set(Settings.PREDICT, false); settings.choose(Settings.BAR, i); view.canPaste = true; view.dress(settings, night); view.setup(Lang.EN, field, true, Enter.SEND, 0); view.unlockShift(); view.bar = emptyList(); layout() }
+        val high = view.heightPt; val key = view.board.m.keyH; val bar = view.board.m.bar
+        for (night in listOf(false, true)) { wear(0, night); shot("bar-none-${if (night) "dark" else "light"}") }
+        assertEquals(key, view.board.m.keyH, .01f); assertEquals(high - bar + 10, view.heightPt, .01f)
+        // The edge above the top keys types them, and nothing is offered where there is no place for it.
+        view.offer = clipList[0]; layout(); val q = find("q"); send(MotionEvent.ACTION_DOWN, Triple(0, q.cx, 1f)); send(MotionEvent.ACTION_UP, Triple(0, q.cx, 1f)); assertEquals("q", got); view.offer = null
+        val low = view.heightPt; tap("EMOJI"); layout(); assertEquals(low, view.heightPt, .01f)
+        wear(0, field = Field.PHONE); shot("bar-none-phone")
+
+        edit.setText("one two"); edit.setSelection(7)
+        for (night in listOf(true, false)) { wear(1, night); shot("bar-tools-${if (night) "dark" else "light"}") }
+        assertEquals(high, view.heightPt, .01f)
+        fun tool(t: Tool, up: Boolean = true) { val p = Triple(0, view.leftPt + (t.ordinal + .5f) * view.board.m.width / Tool.entries.size, view.board.m.bar / 2); send(MotionEvent.ACTION_DOWN, p); if (up) send(MotionEvent.ACTION_UP, p) }
+        tool(Tool.LEFT); tool(Tool.LEFT); assertEquals(5, edit.selectionStart); tool(Tool.RIGHT); assertEquals(6, edit.selectionStart)
+        tool(Tool.LEFT, false); pause(700); val at = edit.selectionStart; assertTrue("$at", at in 0..3); send(MotionEvent.ACTION_CANCEL, Triple(0, 0f, 0f)); pause(500); assertEquals(at, edit.selectionStart)
+        tool(Tool.ALL); assertEquals(0, edit.selectionStart); assertEquals(7, edit.selectionEnd)
+        tool(Tool.HAND); assertEquals(1, view.hand); tool(Tool.HAND); assertEquals(-1, view.hand); tool(Tool.HAND); assertEquals(0, view.hand)
+        tool(Tool.SETTINGS); assertEquals(1, opened)
+        edit.setText(""); tool(Tool.CLIPBOARD); assertEquals("last", got); tool(Tool.CLIPBOARD, false); pause(600); assertEquals(Layer.CLIPS, view.layer); send(MotionEvent.ACTION_CANCEL, Triple(0, 0f, 0f))
+        settings.set(Settings.PREDICT, true); view.dress(settings, false); assertEquals(Head.WORDS, view.head)
+    }
+    @Test fun `cards to choose from`() {
+        for (c in Settings.CHOICES) {
+            val act = Robolectric.buildActivity(PickActivity::class.java, android.content.Intent().putExtra("choice", c.key)).setup(); val v = act.get().window.decorView
+            v.measure(View.MeasureSpec.makeMeasureSpec(1179, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(4000, View.MeasureSpec.EXACTLY)); v.layout(0, 0, 1179, 4000)
+            fun cards(x: View): List<View> = (if (x.contentDescription in c.names) listOf(x) else emptyList()) + ((x as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).flatMap { cards(g.getChildAt(it)) } } ?: emptyList())
+            val all = cards(v); assertEquals(c.names.size, all.size); assertEquals(listOf(c.start), all.indices.filter { all[it].isSelected })
+            all.last().performClick(); assertEquals(c.names.size - 1, settings.at(c)); assertEquals(listOf(all.size - 1), all.indices.filter { all[it].isSelected })
+            val b = Bitmap.createBitmap(1179, 4000, Bitmap.Config.ARGB_8888); v.draw(Canvas(b)); File("../previews/pick-${c.key}.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            settings.choose(c, c.start); act.pause().stop().destroy()
+        }
+    }
+    private fun androidLuminance(c: Int) = android.graphics.Color.luminance(c).toDouble()
     @Test fun `languages are kept, and the phone's own is there at first`() {
         assertEquals(listOf(Lang.ID, Lang.TL, Lang.AR), Lang.of(listOf("in", "fil", "xx", "ar", "id")))
         assertEquals(listOf(Lang.EN), settings.langs); settings.langs = listOf(Lang.EN, Lang.ID); settings.lang = Lang.ID; assertEquals(Lang.ID, settings.lang)
@@ -252,8 +325,8 @@ class BoardTest {
     }
     @Test fun `setup screen`() {
         val a = Robolectric.buildActivity(SetupActivity::class.java).setup().get(); val v = a.window.decorView
-        v.measure(View.MeasureSpec.makeMeasureSpec(1179, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(6400, View.MeasureSpec.EXACTLY)); v.layout(0, 0, 1179, 6400)
-        val b = Bitmap.createBitmap(1179, 6400, Bitmap.Config.ARGB_8888); v.draw(Canvas(b)); File("../previews").mkdirs(); File("../previews/setup.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        v.measure(View.MeasureSpec.makeMeasureSpec(1179, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(8600, View.MeasureSpec.EXACTLY)); v.layout(0, 0, 1179, 8600)
+        val b = Bitmap.createBitmap(1179, 8600, Bitmap.Config.ARGB_8888); v.draw(Canvas(b)); File("../previews").mkdirs(); File("../previews/setup.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
     @Test fun `the keyboard service starts`() {
         val s = Robolectric.buildService(TwinService::class.java).create().get()
@@ -267,7 +340,7 @@ class BoardTest {
         s.onStartInputView(chat, false); assertEquals("a link", board.offer?.text); assertTrue(board.canPaste); s.onStartInputView(chat, true); assertEquals("a link", board.offer?.text)
         s.text("a"); assertNull(board.offer); s.onStartInputView(chat, false); s.paste(board.offer!!); assertNull(board.offer); s.onStartInputView(chat, false); assertNull(board.offer)
         s.onComputeInsets(android.inputmethodservice.InputMethodService.Insets())
-        s.click(Click.KEY); s.language(Lang.AR); s.language(Lang.ID); s.text("x"); s.hand(1); s.text("a"); s.delete(0); s.enter(); s.cursor(2, 1); s.mic()
+        s.click(Click.KEY); s.language(Lang.AR); s.language(Lang.ID); s.text("x"); s.hand(1); s.text("a"); s.delete(0); s.enter(); s.cursor(2, 1); s.mic(); s.selectAll(); s.hide()
         pause(500); s.onFinishInputView(true); s.onDestroy()
     }
     /** Real glass, rendered the way a phone's graphics chip would. */
@@ -301,6 +374,10 @@ class BoardTest {
         view.slide = true; trail("hello") { snap("glass-draw") }
         view.canPaste = true; snap("glass-paste"); view.look = Look(true); snap("glass-paste-dark"); view.look = Look(false); view.offer = clipList[1]; snap("glass-offer"); view.look = Look(true); snap("glass-offer-dark"); view.look = Look(false); view.offer = null
         menuPick("Clipboard"); snap("glass-clips"); tap("SPACE"); view.setup(Lang.EN, Field.TEXT, true, Enter.RETURN, 0); tap("EMOJI"); snap("glass-emoji")
+        for ((n, i, night) in listOf(Triple("purple", 4, false), Triple("green", 8, false), Triple("pink-dark", 5, true), Triple("black", 2, true))) {
+            settings.choose(Settings.COLOR, i); view.dress(settings, night); frame.setBackgroundColor(if (night) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()); view.setup(Lang.EN, Field.TEXT, true, Enter.SEND, 0); view.unlockShift(); pause(100)
+            send(MotionEvent.ACTION_DOWN, at("h")); snap("glass-color-$n"); send(MotionEvent.ACTION_CANCEL, at("h"))
+        }
     }
     /** Draws a word the way a finger does: corners cut, a bit off the keys. */
     private fun trail(word: String, miss: Float = 0f, random: java.util.Random = java.util.Random(4), before: () -> Unit = {}) {
@@ -388,6 +465,23 @@ class BoardTest {
         assertNull(put(info(200f, -200f)))   // Too far up.
         assertNull(put(info(860f, 100f)))    // No room left.
         assertTrue(put(info(600f, 100f), "مرح", "با")!!.text.startsWith("\u200d")); view.ghost = g; assertTrue(view.ghostShown); tap("EMOJI"); assertFalse(view.ghostShown)
+    }
+    /** Compose and Chrome give the bottom of the cursor as its baseline. The numbers are from a picture of the Claude app. */
+    @Test fun `grey endings in apps that do not tell the baseline`() {
+        val w = android.graphics.Paint().apply { textSize = 48f }
+        fun info(t: String, top: Float = 4f, high: Float = 67f) = android.view.inputmethod.CursorAnchorInfo.Builder().setSelectionRange(t.length, t.length).setMatrix(android.graphics.Matrix())
+            .setInsertionMarkerLocation(40 + w.measureText(t), top, top + high, top + high, android.view.inputmethod.CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION).build()
+        fun put(t: String, g: Gauge?, high: Float = 67f) = Ghost.place(info(t, high = high), t.length, t.substringAfterLast(' '), "s", 0, 0, 1179, 390, 3f, g)!!
+        val g = Gauge(); for (t in listOf("fix", "fix ", "fix t", "fix th", "fix thi")) g.add(info(t))
+        put("fix thi", g).let { assertEquals(16f, it.size, .4f); assertEquals(54.5f / 3, it.base, .5f) }
+        put("fix thi", null).let { assertEquals(16f, it.size, .1f); assertEquals(54.5f / 3, it.base, .5f) } // Nothing seen yet.
+        // Chrome: a cursor as high as the letters' own line.
+        put("fix thi", g, 56.3f).let { assertEquals(16f, it.size, .4f); assertEquals((4 + .928f * 48) / 3, it.base, .5f) }
+        // Big text in a big line.
+        w.textSize = 72f; g.clear(); for (t in listOf("t", "th", "thi")) g.add(info(t, high = 100f)); assertEquals(24f, put("thi", g, 100f).size, .5f)
+        // On a new line, and after deleting, older places do not count.
+        g.clear(); g.add(info("t", top = 4f)); g.add(info("th", top = 90f)); assertNull(g.size(info("th", top = 90f), "th"))
+        g.add(info("t", top = 90f)); assertNull(g.size(info("th"), "th"))
     }
     /** The real service with a real text field: type, see the grey ending, press space. */
     @Test fun `space takes the grey ending`() {

@@ -21,6 +21,8 @@ Then open iKeyboard and follow the three steps.
 |---|---|---|
 | ![Emoji page](docs/emoji.png) | ![Clipboard history](docs/clipboard.png) | ![Arabic letters](docs/arabic.png) |
 
+![The keyboard in purple, green, pink and black](docs/colors.png)
+
 ## Languages
 
 English, Arabic, Indonesian, Malay, Filipino, Spanish, Portuguese, French, German, Italian, Dutch, Polish, Turkish and Russian.
@@ -40,6 +42,10 @@ The pictures are drawn by the app's tests, not photographed on a phone.
 - Suggestions, corrections and grey word endings that the space bar accepts
 - Slide to type, a trackpad on the space bar, one-handed mode, dictation
 - Copied text is offered above the keys, with a clipboard history that stays on the phone
+- Your own look: colors, or the one of your wallpaper, height, key corners, letter size, bold
+- Without predictions: no bar at all, or one with tools
+- Symbols in the iPhone's places or in Gboard's
+- A button that puts the keyboard away
 - Key sounds, and your own sound file for each kind of key
 
 <img src="docs/sounds.png" width="300" alt="Sound settings with a row for each kind of key">
@@ -60,7 +66,7 @@ That folder is not in git. Keep a copy of yours: updates only install over an ap
 
 Everything is in `app/src/main/java/im/voai/twinkeys/` (Twinkeys was the first name).
 
-- `BoardView.kt`: drawing and touch. `Layouts.kt`: keys and sizes. `Look.kt`: colours and icons. `EmojiPane.kt`: emoji page
+- `BoardView.kt`: drawing and touch. `Layouts.kt`: keys and sizes. `Look.kt`: colours and icons. `PickActivity.kt`: the cards to choose a look from. `EmojiPane.kt`: emoji page
 - `Glass.kt`: the glass, and the blur of the app behind
 - `Words.kt`: suggestions and corrections. `Swipe.kt`: slide to type. `Typist.kt`: changes to the text
 - `TwinService.kt`: the Android keyboard service. `Sounds.kt`: key sounds. `Clips.kt`: clipboard

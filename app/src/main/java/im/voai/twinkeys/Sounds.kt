@@ -47,11 +47,13 @@ class Sounds(private val context: Context, private val settings: Settings) {
         }
     }
 
-    private val tick = VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+    private val ticks = listOf(VibrationEffect.EFFECT_TICK, VibrationEffect.EFFECT_CLICK, VibrationEffect.EFFECT_HEAVY_CLICK).map { VibrationEffect.createPredefined(it) }
     fun play(kind: Click) {
-        if (settings.on(Settings.SOUND) && !silent) pool.play(ids[kind.ordinal], .8f, .8f, 1, 0, 1f)
-        if (settings.on(Settings.HAPTIC)) side.execute { runCatching { vibrator.vibrate(tick) } }
+        if (settings.on(Settings.SOUND) && !silent) { val v = Settings.LOUD[settings.at(Settings.VOLUME)]; pool.play(ids[kind.ordinal], v, v, 1, 0, 1f) }
+        if (settings.on(Settings.HAPTIC)) side.execute { runCatching { vibrator.vibrate(ticks[settings.at(Settings.BUZZ)]) } }
     }
+    /** Lets a choice be felt, even while haptics are off. */
+    fun feel() = side.execute { runCatching { vibrator.vibrate(ticks[settings.at(Settings.BUZZ)]) } }
     fun close() { runCatching { context.unregisterReceiver(ringer) }; side.shutdown(); pool.release() }
 
     companion object {

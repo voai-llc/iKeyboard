@@ -143,13 +143,13 @@ class Glass(context: Context, private val board: BoardView) {
                     val c = when { board.strong(k) -> Color(look.blue).copy(alpha = if (board.held(k)) .65f else .92f)
                         board.held(k) -> if (dark) Color.White.copy(alpha = .06f) else Color.White.copy(alpha = .34f)
                         else -> if (dark) Color.White.copy(alpha = .16f) else Color.White.copy(alpha = .96f) }
-                    Cap(behind, board.leftPt + k.x, BoardView.HEAD + k.y, k.w, k.h, m.radius, c, dark, board.held(k))
+                    Cap(behind, board.leftPt + k.x, BoardView.HEAD + k.y, k.w, k.h, board.keyRadius, c, dark, board.held(k))
                 }
                 val fix = board.fixSlot
                 if (fix >= 0) { val w = board.slotW; Cap(behind, board.leftPt + fix * w + 3, BoardView.HEAD + m.bar / 2 - 18, w - 6, 36f, 18f, if (dark) Color.White.copy(alpha = .16f) else Color.White.copy(alpha = .9f), dark, false) }
                 Canvas(Modifier.fillMaxSize()) { frame; drawIntoCanvas { board.drawBase(it.nativeCanvas) } }
             }
-            val tint = if (dark) Color(0xFF3A3A3E).copy(alpha = .55f) else Color.White.copy(alpha = .58f)
+            val tint = Color(look.float)
             for (k in board.callouts()) key(k) {
                 val b = board.calloutBox(k)
                 Box(Modifier.offset((board.leftPt + b.left).dp, (b.top + BoardView.HEAD).dp).size(b.width().dp, b.height().dp).drawBackdrop(whole, { RoundedCornerShape(board.calloutRadius.dp) }, { vibrancy(); blur(10.dp.toPx()) },
@@ -180,8 +180,7 @@ class Glass(context: Context, private val board: BoardView) {
             highlight = { Highlight(width = .8.dp, alpha = if (board.look.dark) .35f else .9f, style = HighlightStyle.Plain) }, shadow = { Shadow(20.dp, DpOffset(0.dp, 4.dp), Color.Black.copy(alpha = .20f)) }, onDrawSurface = { drawRect(tint) })
     )
 
-    /** Darker than it should look, so that over a white app it comes out as Apple's grey. */
-    private fun tone(look: Look, live: Boolean) = if (look.dark) Color(look.panel) else if (live) Color(0xFFD3D4DC) else Color(0xFFDEDFE4)
+    private fun tone(look: Look, live: Boolean) = Color(look.tone(live))
 
     private fun DrawScope.background(look: Look, live: Boolean) {
         val base = tone(look, live)
