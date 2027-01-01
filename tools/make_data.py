@@ -1,6 +1,6 @@
 """Word lists and emoji list. Usage: make_data.py <folder with the sources> <assets dir>
 Sources: en, es, pt, fr, de, it, nl, pl, tr, ru .gz (Android's <language>_wordlist.combined.gz; en is en_US, pt is pt_BR),
-ar, id, ms, tl .txt (FrequencyWords, 2018) and Unicode's emoji-test.txt."""
+ar, id, ms, tl .txt and th.txt (th_50k.txt) from FrequencyWords, 2018, and Unicode's emoji-test.txt."""
 import gzip, re, sys, collections, math
 src, out = sys.argv[1:3]
 fix = "don't can't won't I'm I've didn't doesn't isn't wasn't couldn't shouldn't wouldn't you're they're that's what's aren't haven't hasn't hadn't weren't there's here's you'll they'll you've we've they've he's she's it's we'll".split()
@@ -29,6 +29,16 @@ for l in open(f"{src}/ar.txt", encoding="utf8"):
     w, n = l.split()
     if re.fullmatch("[\u0621-\u063a\u0641-\u064a]+", w) and (len(w) > 1 or w == "و"): ar[w] = (w, int(min(255, 20 * math.log(int(n)) - 60)))
 save("ar", ar)
+# Thai subtitles include whole sentences and some broken encodings of Thai text.
+th = {}
+for l in open(f"{src}/th.txt", encoding="utf8"):
+    w, n = l.split()
+    if not re.fullmatch("[ก-ฮเ-ไ][ก-ฺเ-๎]{1,9}", w) or re.match("เธ(?!อ)|เน$", w): continue
+    rude = re.search("เหี้ย|ควย|แม่ง|ชิบหาย|ตอแหล|^เย็ด|^ไอ้|^อีดอก|^อีตัว|^หี$", w)
+    th[w] = (w, 0 if rude else int(20 * math.log(int(n))))
+for w in "ไทย ภาษา ภาษาไทย ประเทศไทย กรุงเทพ กรุงเทพฯ ข้าว น้ำ บ้าน วันนี้ พรุ่งนี้ ทำงาน โรงเรียน โทรศัพท์ ข้อความ พิมพ์".split():
+    th[w] = (w, max(105, th.get(w, (w, 0))[1]))
+save("th", th)
 # These lists come from written text, so some of what people say in chats is missing.
 talk = {
     "es": "hola gracias perdón adiós buenos buenas vale quiero quieres puedo puedes sabes tengo tienes estoy estás eres soy vamos vas voy también mañana ahorita jaja jajaja okey ok tq xq porfa chao chau wey tío besos abrazo cariño amor feliz cumpleaños felicidades cuéntame dime mándame",
