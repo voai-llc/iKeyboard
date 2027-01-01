@@ -105,10 +105,17 @@ class TwinService : InputMethodService(), Host {
                 f.setPadding(n.left, 0, n.right, 0)
                 val dp = resources.displayMetrics.density; val bar = WindowInsets.Type.captionBar()
                 v.navigation = roomBelow(android.os.Build.VERSION.SDK_INT, i.getInsetsIgnoringVisibility(bar).bottom / dp, i.isVisible(bar),
-                    i.getInsets(WindowInsets.Type.tappableElement()).bottom / dp, n.bottom / dp)
+                    i.getInsets(WindowInsets.Type.tappableElement()).bottom / dp, n.bottom / dp, buttonBar())
                 i
             }
         }
+    }
+
+    /** True when the phone is set to navigation buttons, and false for gestures or when it does not say. */
+    private fun buttonBar(): Boolean {
+        val id = resources.getIdentifier("config_navBarInteractionMode", "integer", "android")
+        val mode = runCatching { android.provider.Settings.Secure.getInt(contentResolver, "navigation_mode") }.getOrNull() ?: runCatching { resources.getInteger(id) }.getOrDefault(2)
+        return mode == 0 || mode == 1
     }
 
     override fun onEvaluateFullscreenMode() = false
@@ -310,7 +317,9 @@ class TwinService : InputMethodService(), Host {
  * Space to leave under our own icons for buttons the system may draw there, in dp.
  * [caption] is the height of the button bar Android draws over keyboards, and [shown] tells if it is still there after we asked to hide it.
  */
-internal fun roomBelow(sdk: Int, caption: Float, shown: Boolean, tappable: Float, navigation: Float) = when {
+internal fun roomBelow(sdk: Int, caption: Float, shown: Boolean, tappable: Float, navigation: Float, buttons: Boolean = false) = when {
+    // The phone's own bar with back, home and recents. Android draws nothing more over the keyboard, so when an app hides the bar no room is needed.
+    buttons -> maxOf(tappable, navigation)
     sdk >= 34 && caption > 0 && !shown -> tappable // Hidden. The gesture line alone needs no room.
     caption > 0 || tappable > 0 -> maxOf(caption, tappable, navigation)
     else -> maxOf(48f, navigation) // The phone does not say, so its buttons may well be there.

@@ -484,12 +484,25 @@ class BoardTest {
         fun end(ms: Long) { send(MotionEvent.ACTION_DOWN, Triple(0, 375f, 20f)); pause(ms); send(MotionEvent.ACTION_UP, Triple(0, 375f, 20f)); pause(50) }
         end(40); assertEquals("last", got); end(600); assertEquals("last", got); assertEquals(Layer.CLIPS, view.layer)
     }
+    /** The real service, told by the phone that the bar is there, and then that an app hid it. */
+    @Test fun `hidden navigation bar`() {
+        val s = Robolectric.buildService(TwinService::class.java).create().get(); val v = s.onCreateInputView() as android.view.ViewGroup; val b = v.getChildAt(v.childCount - 1) as BoardView
+        fun tell(mode: Int, bar: Int): Float {
+            android.provider.Settings.Secure.putInt(s.contentResolver, "navigation_mode", mode); val i = android.graphics.Insets.of(0, 0, 0, bar)
+            v.dispatchApplyWindowInsets(android.view.WindowInsets.Builder().setInsets(android.view.WindowInsets.Type.navigationBars(), i).setInsets(android.view.WindowInsets.Type.tappableElement(), i).build()); return b.navigation
+        }
+        assertEquals(48f, tell(0, 144), 0f); assertEquals(0f, tell(0, 0), 0f); assertEquals(48f, tell(0, 144), 0f); assertEquals(48f, tell(2, 0), 0f); s.onDestroy()
+    }
     @Test fun `room for system buttons`() {
         assertEquals(0f, roomBelow(36, 48f, false, 0f, 24f), 0f)   // Hidden, gesture line only.
         assertEquals(48f, roomBelow(36, 48f, false, 48f, 48f), 0f) // Hidden, but there are real navigation buttons.
         assertEquals(48f, roomBelow(36, 48f, true, 0f, 24f), 0f)   // The phone kept them.
         assertEquals(48f, roomBelow(36, 0f, true, 0f, 15f), 0f)    // The phone says nothing.
         assertEquals(48f, roomBelow(33, 0f, true, 0f, 24f), 0f)
+        assertEquals(48f, roomBelow(36, 0f, true, 48f, 48f, true), 0f) // Three buttons.
+        for (sdk in listOf(30, 33, 36)) assertEquals(0f, roomBelow(sdk, 0f, true, 0f, 0f, true), 0f) // Three buttons, hidden by the app.
+        settings.choose(Settings.HEIGHT, 4); view.dress(settings, true); field(InputType.TYPE_CLASS_TEXT); view.navigation = 48f; layout(); shot("bar-shown"); val high = view.heightPt
+        view.navigation = 0f; layout(); shot("bar-hidden"); println("bar hidden: $high to ${view.heightPt}"); assertTrue(high - view.heightPt > 25); settings.choose(Settings.HEIGHT, 1); view.dress(settings, false)
         for (room in listOf(0f, 24f, 48f)) for (type in listOf(InputType.TYPE_CLASS_TEXT, InputType.TYPE_CLASS_PHONE)) {
             field(type); view.navigation = room; assertEquals(852 * .38f, view.heightPt - BoardView.HEAD, 1f)
             println("room $room: keys ${view.board.m.keyH} high")
