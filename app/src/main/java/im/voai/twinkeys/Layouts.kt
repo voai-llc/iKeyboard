@@ -1,10 +1,12 @@
 package im.voai.twinkeys
 
-enum class Kind { CHAR, SHIFT, DELETE, LAYER, EMOJI, SPACE, RETURN, GLOBE, MIC, HIDE }
-enum class Layer { LETTERS, NUMBERS, SYMBOLS, PAD, PAD_SYMBOLS, EMOJI, CLIPS }
+enum class Kind { CHAR, SHIFT, DELETE, LAYER, EMOJI, SPACE, RETURN, GLOBE, MIC, HIDE, KANA, MARK, LEFT, RIGHT }
+enum class Layer { LETTERS, NUMBERS, SYMBOLS, PAD, PAD_SYMBOLS, EMOJI, CLIPS, PICKS }
+/** How a language is typed: letters that are the text, Korean blocks, or sounds that are then converted. */
+enum class Way { WORDS, HANGUL, KANA, ROMAJI, PINYIN }
 private const val QWERTY = "qwertyuiop asdfghjkl zxcvbnm"
 /** [title] is shown in the globe menu, [mark] on the space bar. [near] letters come first when a key is held. [fixes]: whole words may be corrected, and not only accents. */
-enum class Lang(val code: String, val english: String, val title: String, val mark: String, val speech: String, rows: String, val near: String = "", val rtl: Boolean = false, val fixes: Boolean = false) {
+enum class Lang(val code: String, val english: String, val title: String, val mark: String, val speech: String, rows: String, val near: String = "", val rtl: Boolean = false, val fixes: Boolean = false, val way: Way = Way.WORDS) {
     EN("en", "English", "English", "EN", "en-US", QWERTY, fixes = true),
     AR("ar", "Arabic", "العربية", "ع", "ar", "ضصثقفغعهخحج شسيبلاتنمكط ذءؤرىةوزظد", rtl = true),
     ID("id", "Indonesian", "Bahasa Indonesia", "ID", "id-ID", QWERTY, "é"),
@@ -18,13 +20,24 @@ enum class Lang(val code: String, val english: String, val title: String, val ma
     NL("nl", "Dutch", "Nederlands", "NL", "nl-NL", QWERTY, "ëéèïóöü"),
     PL("pl", "Polish", "Polski", "PL", "pl-PL", QWERTY, "ąćęłńóśżź"),
     TR("tr", "Turkish", "Türkçe", "TR", "tr-TR", "qwertyuıopğü asdfghjklşi zxcvbnmöç", "âîû"),
-    RU("ru", "Russian", "Русский", "RU", "ru-RU", "йцукенгшщзх фывапролджэ ячсмитьбю", "ёъ");
+    RU("ru", "Russian", "Русский", "RU", "ru-RU", "йцукенгшщзх фывапролджэ ячсмитьбю", "ёъ"),
+    KO("ko", "Korean", "한국어", "한", "ko-KR", "ㅂㅈㄷㄱㅅㅛㅕㅑㅐㅔ ㅁㄴㅇㄹㅎㅗㅓㅏㅣ ㅋㅌㅊㅍㅠㅜㅡ", way = Way.HANGUL),
+    JA("ja", "Japanese, Kana", "日本語かな", "空白", "ja-JP", "あかさ たなは まやら わ、", way = Way.KANA),
+    JR("ja-latn", "Japanese, Romaji", "日本語ローマ字", "ローマ字", "ja-JP", "qwertyuiop asdfghjklー zxcvbnm", way = Way.ROMAJI),
+    ZH("zh", "Chinese, Simplified", "简体中文", "拼音", "zh-CN", QWERTY, way = Way.PINYIN),
+    ZT("zh-hant", "Chinese, Traditional", "繁體中文", "拼音", "zh-TW", QWERTY, way = Way.PINYIN);
 
     val rows = rows.split(' ')
     private val locale = java.util.Locale.forLanguageTag(code)
     // Turkish has its own pairs: i and İ, ı and I.
-    fun up(s: String) = s.uppercase(locale)
-    fun down(s: String) = s.lowercase(locale)
+    fun up(s: String) = if (way == Way.HANGUL) String(CharArray(s.length) { i -> "ㅂㅃㅈㅉㄷㄸㄱㄲㅅㅆㅐㅒㅔㅖ".let { p -> val n = p.indexOf(s[i]); if (n >= 0 && n % 2 == 0) p[n + 1] else s[i] } }) else s.uppercase(locale)
+    /** What words are looked up by. Korean ones by their key presses. */
+    fun down(s: String) = if (way == Way.HANGUL) Hangul.split(s) else s.lowercase(locale)
+    /** Typed by sound, with the ways to write it above the keys. */
+    val converts get() = way == Way.KANA || way == Way.ROMAJI || way == Way.PINYIN
+    val japanese get() = way == Way.KANA || way == Way.ROMAJI
+    /** On the key that goes back to the letters. */
+    val back get() = when (way) { Way.HANGUL -> "가나다"; Way.KANA, Way.ROMAJI -> "あいう"; Way.PINYIN -> "拼音"; else -> if (this == AR) "أ ب ج" else if (this == RU) "АБВ" else "ABC" }
     fun title(s: String) = s.replaceFirstChar { it.toString().uppercase(locale) }
     /** How far row [r] is moved in, in keys. */
     fun start(r: Int) = if (rtl) 0f else (columns - rows[r].length) / 2f
@@ -32,7 +45,7 @@ enum class Lang(val code: String, val english: String, val title: String, val ma
 
     companion object {
         /** The languages the phone itself is set to. Older Android calls Indonesian "in" and Filipino "fil". */
-        fun of(tags: List<String>) = tags.mapNotNull { t -> val c = when (t) { "in" -> "id"; "fil" -> "tl"; else -> t }; entries.firstOrNull { it.code == c } }.distinct()
+        fun of(tags: List<String>) = tags.mapNotNull { t -> val c = when (t) { "in" -> "id"; "fil" -> "tl"; else -> t.substringBefore('-').let { l -> if (l == "zh" && listOf("Hant", "TW", "HK", "MO").any { it in t }) "zh-hant" else l } }; entries.firstOrNull { it.code == c } }.distinct()
     }
 }
 enum class Field { TEXT, EMAIL, URL, NUMBER, DECIMAL, PHONE }
@@ -40,7 +53,7 @@ enum class Field { TEXT, EMAIL, URL, NUMBER, DECIMAL, PHONE }
 /** A key, placed in points. [strip] keys are the bare icons under the keyboard. */
 class Key(
     val kind: Kind, val text: String, val x: Float, val y: Float, val w: Float, val h: Float,
-    val row: Int, val to: Layer = Layer.LETTERS, val strip: Boolean = false, val sub: String = "",
+    val row: Int, val to: Layer = Layer.LETTERS, val strip: Boolean = false, val sub: String = "", val span: Int = 1,
 ) {
     val cx get() = x + w / 2
     val cy get() = y + h / 2
@@ -79,7 +92,7 @@ class Board(val keys: List<Key>, val m: Metrics) {
             return keys.filter { it.strip }.minByOrNull { kotlin.math.abs(x - it.cx) }?.takeIf { kotlin.math.abs(x - it.cx) < 30 * m.scale }
         }
         val row = ((y - m.bar + m.gapY / 2) / m.pitchY).toInt().coerceIn(0, 3)
-        return keys.filter { it.row == row && !it.strip }.minByOrNull { k -> maxOf(k.x - x, x - (k.x + k.w), 0f) }
+        return keys.filter { row >= it.row && row < it.row + it.span && !it.strip }.minByOrNull { k -> maxOf(k.x - x, x - (k.x + k.w), 0f) }
     }
 }
 
@@ -91,6 +104,9 @@ object Layouts {
     private val gNumbersAr = listOf("١٢٣٤٥٦٧٨٩٠", "@#$\u005f&-+()/", "*\"':؛!؟")
     private val gSymbols = listOf("~`|•√π÷×§∆", "£¢€¥^°={}\\", "%©®™✓[]")
     private val numbersAr = listOf("١٢٣٤٥٦٧٨٩٠", "-/:؛()$&@\"")
+
+    private fun marks(l: Lang) = when { l == Lang.AR -> numbersAr; l == Lang.KO -> listOf(numbers[0], "-/:;()₩&@\""); l.japanese -> listOf(numbers[0], "-/:@（）「」¥&"); l.converts -> listOf(numbers[0], "-/：；（）¥@“”"); else -> numbers }
+    private fun stops(l: Lang) = if (l == Lang.AR) ".،؟!'" else if (l.japanese) "。、？！・" else if (l.converts) "。，、？！" else ".,?!'"
 
     fun build(layer: Layer, lang: Lang, field: Field, globe: Boolean, m: Metrics, mic: Boolean = true, close: Boolean = true, gboard: Boolean = false): Board {
         val keys = ArrayList<Key>()
@@ -124,6 +140,20 @@ object Layouts {
             return Board(keys, m)
         }
 
+        if (layer == Layer.LETTERS && lang.way == Way.KANA) {
+            // The iPhone's: one key for five letters, chosen by sliding left, up, right or down.
+            val u = unit(5)
+            "あいうえお かきくけこ さしすせそ たちつてと なにぬねの はひふへほ まみむめも や「ゆ」よ らりるれろ".split(' ').forEachIndexed { i, t -> put(Kind.KANA, t, i / 3, 1f + i % 3, 1f, u) }
+            put(Kind.MARK, "", 3, 1f, 1f, u); put(Kind.KANA, "わをんー〜", 3, 2f, 1f, u); put(Kind.KANA, "、。？！…", 3, 3f, 1f, u)
+            put(Kind.RIGHT, "", 0, 0f, 1f, u); put(Kind.LEFT, "", 1, 0f, 1f, u); put(Kind.EMOJI, "", 2, 0f, 1f, u); put(Kind.LAYER, if (gboard) "?123" else "123", 3, 0f, 1f, u, Layer.NUMBERS)
+            put(Kind.DELETE, "", 0, 4f, 1f, u); put(Kind.SPACE, "", 1, 4f, 1f, u)
+            keys += Key(Kind.RETURN, "", m.side + 4 * u, m.bar + 2 * m.pitchY, u - m.gapX, m.pitchY + m.keyH, 2, span = 2)
+            strip(if (globe) Kind.GLOBE else Kind.EMOJI, 41.8f * m.scale)
+            if (mic) strip(Kind.MIC, m.width - 42.5f * m.scale)
+            if (close) strip(Kind.HIDE, m.width - (if (mic) 96.5f else 42.5f) * m.scale)
+            return Board(keys, m)
+        }
+
         val u = unit(10)
         when (layer) {
             Layer.NUMBERS, Layer.SYMBOLS -> if (gboard) {
@@ -134,10 +164,10 @@ object Layouts {
                 line(set[2], 2, 1.5f, u); put(Kind.DELETE, "", 2, 8.5f, 1.5f, u)
             } else {
                 val num = layer == Layer.NUMBERS
-                val set = if (!num) symbols else if (lang == Lang.AR) numbersAr else numbers
+                val set = if (!num) symbols else marks(lang)
                 line(set[0], 0, 0f, u); line(set[1], 1, 0f, u)
                 put(Kind.LAYER, if (num) "#+=" else if (lang == Lang.AR) "١٢٣" else "123", 2, 0f, 1.3f, u, if (num) Layer.SYMBOLS else Layer.NUMBERS)
-                val p = if (lang == Lang.AR) ".،؟!'" else ".,?!'"
+                val p = stops(lang)
                 p.forEachIndexed { i, c -> put(Kind.CHAR, c.toString(), 2, 1.5f + i * 1.4f, 1.4f, u) }
                 put(Kind.DELETE, "", 2, 8.7f, 1.3f, u)
             }
@@ -152,12 +182,12 @@ object Layouts {
             }
         }
         val letters = layer == Layer.LETTERS
-        val modeName = if (!letters) (if (lang == Lang.AR) "أ ب ج" else if (lang == Lang.RU) "АБВ" else "ABC") else if (lang == Lang.AR) "١٢٣" else if (gboard) "?123" else "123"
+        val modeName = if (!letters) lang.back else if (lang == Lang.AR) "١٢٣" else if (gboard) "?123" else "123"
         val mode = if (letters) Layer.NUMBERS else Layer.LETTERS
         if (gboard && !letters) {
             val num = layer == Layer.NUMBERS
-            put(Kind.LAYER, modeName, 3, 0f, 1.5f, u, mode); put(Kind.CHAR, if (!num) "<" else if (lang == Lang.AR) "،" else ",", 3, 1.5f, 1f, u)
-            put(Kind.SPACE, "", 3, 2.5f, 4f, u); put(Kind.CHAR, if (num) "." else ">", 3, 6.5f, 1f, u)
+            put(Kind.LAYER, modeName, 3, 0f, 1.5f, u, mode); put(Kind.CHAR, if (!num) "<" else if (lang == Lang.AR) "،" else if (lang.japanese) "、" else if (lang.converts) "，" else ",", 3, 1.5f, 1f, u)
+            put(Kind.SPACE, "", 3, 2.5f, 4f, u); put(Kind.CHAR, if (!num) ">" else if (lang.converts) "。" else ".", 3, 6.5f, 1f, u)
         } else if (globe) { put(Kind.LAYER, modeName, 3, 0f, 1.25f, u, mode); put(Kind.EMOJI, "", 3, 1.25f, 1.25f, u) }
         else put(Kind.LAYER, modeName, 3, 0f, 2.5f, u, mode)
         if (!gboard || letters) when (field) {
@@ -177,6 +207,7 @@ object Layouts {
         "a" to "aàáâäǎæãåāăą", "s" to "sßśšş", "d" to "dďð", "g" to "gğġ", "h" to "hħ", "k" to "kķ", "l" to "ļľłl", "z" to "zžźż", "c" to "cçćčċ", "n" to "ńñňņn", "w" to "wŵ",
         "0" to "°0", "-" to "-–—•", "/" to "/\\", "$" to "¢£$€¥₩₪₺₽", "е" to "её", "ь" to "ьъ", "&" to "&§", "\"" to "«»„“”\"", "." to "….", "?" to "¿?", "!" to "¡!", "'" to "`‘’'", "%" to "%‰", "=" to "≈≠=",
         "ا" to "اأإآٱ", "ى" to "ىئ", "ه" to "هة", "و" to "وؤ", "ي" to "يئى", "ل" to "ل", "،" to "،,", "؟" to "؟?", "؛" to "؛;",
+        "ㅂ" to "ㅂㅃ", "ㅈ" to "ㅈㅉ", "ㄷ" to "ㄷㄸ", "ㄱ" to "ㄱㄲ", "ㅅ" to "ㅅㅆ", "ㅐ" to "ㅐㅒ", "ㅔ" to "ㅖㅔ", "。" to "。.…", "，" to "，,", "、" to "、,", "？" to "¿?？", "！" to "¡!！", "“" to "“\"‘", "”" to "’\"”", "（" to "（(", "）" to "）)", "「" to "「『【", "」" to "】』」",
     )
 
     /** What holding a key offers, including the key itself. */

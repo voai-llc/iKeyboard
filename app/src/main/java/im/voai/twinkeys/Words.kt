@@ -55,6 +55,7 @@ class Words(input: InputStream, private val lang: Lang) {
         'à', 'á', 'â', 'ä', 'ã', 'å', 'ą' -> 'a'; 'è', 'é', 'ê', 'ë', 'ę' -> 'e'; 'ì', 'í', 'î', 'ï', 'ı' -> 'i'
         'ò', 'ó', 'ô', 'ö', 'õ' -> 'o'; 'ù', 'ú', 'û', 'ü' -> 'u'; 'ç', 'ć' -> 'c'; 'ñ', 'ń' -> 'n'
         'ş', 'ś', 'ß' -> 's'; 'ğ' -> 'g'; 'ł' -> 'l'; 'ż', 'ź' -> 'z'; 'ÿ' -> 'y'; 'ё' -> 'е'; 'ъ' -> 'ь'
+        'ㅃ' -> 'ㅂ'; 'ㅉ' -> 'ㅈ'; 'ㄸ' -> 'ㄷ'; 'ㄲ' -> 'ㄱ'; 'ㅆ' -> 'ㅅ'; 'ㅒ' -> 'ㅐ'; 'ㅖ' -> 'ㅔ'
         'أ', 'إ', 'آ' -> 'ا'; 'ة' -> 'ه'; 'ى', 'ئ' -> 'ي'; 'ؤ' -> 'و'
         else -> c
     }
@@ -146,7 +147,7 @@ class Learned(private val file: File, private val lang: Lang = Lang.EN) {
         if (words.size > 5000) words.entries.filter { it.value < 3 }.take(1000).forEach { words.remove(it.key) }
     }
     @Synchronized fun after(before: String) = next[lang.down(before)]?.entries?.sortedByDescending { it.value }?.map { it.key } ?: emptyList()
-    @Synchronized fun starting(prefix: String) = words.filter { it.value >= 3 && it.key.startsWith(prefix) && it.key != prefix }.keys.toList()
+    @Synchronized fun starting(prefix: String) = words.filter { it.value >= 3 && it.key.startsWith(prefix) && it.key != prefix }.keys.map { if (lang.way == Way.HANGUL) Hangul.join(it) else it }
     @Synchronized fun forget() { words.clear(); next.clear(); file.delete() }
     @Synchronized fun save() = runCatching {
         val part = File(file.path + ".new")
@@ -165,7 +166,7 @@ class Suggestion(val text: String, val slot: Slot)
 object Suggest {
     /** The rest of the word being typed, when it is clear enough to let the space bar accept it. */
     fun ending(words: Words?, learned: Learned, lang: Lang, typed: String, bar: List<Suggestion>, refused: Set<String>): String? {
-        words ?: return null
+        if (words == null || lang.way != Way.WORDS) return null
         val low = lang.down(typed).replace('’', '\'')
         if (low.length < 3 || low in refused || low.any { !it.isLetter() && it != '\'' } || learned.knows(low)) return null
         val fix = bar.firstOrNull { it.slot == Slot.FIX }?.text
@@ -188,7 +189,8 @@ object Suggest {
     private val starts = mapOf(
         Lang.EN to "I The I'm", Lang.AR to "أنا السلام هل", Lang.ID to "aku saya ini", Lang.MS to "saya aku ini", Lang.TL to "ako ang hindi",
         Lang.ES to "yo no que", Lang.PT to "eu não o", Lang.FR to "je c'est les", Lang.DE to "ich das die", Lang.IT to "io non il", Lang.NL to "ik het de",
-        Lang.PL to "ja nie to", Lang.TR to "ben bu bir", Lang.RU to "я не это").mapValues { it.value.split(' ') }
+        Lang.PL to "ja nie to", Lang.TR to "ben bu bir", Lang.RU to "я не это", Lang.KO to "나 오늘 네", Lang.JA to "私 今日 ありがとう はい お疲れ様です", Lang.JR to "私 今日 ありがとう はい お疲れ様です", Lang.ZH to "我 你 好的 在 谢谢", Lang.ZT to "我 你 好的 在 謝謝").mapValues { it.value.split(' ') }
+    fun first(lang: Lang) = starts[lang]!!
     private val follow = mapOf(Lang.EN to mapOf(
         "i" to "am have don't", "i'm" to "not going so", "you" to "are can have", "how" to "are is do", "are" to "you the not", "thank" to "you God goodness",
         "the" to "first same best", "to" to "be the get", "of" to "the course a", "in" to "the a my", "on" to "the my a", "what" to "is are do", "good" to "morning night luck",
@@ -219,11 +221,16 @@ object Suggest {
     /** Suggestions for the word being typed, or for the next word when [typed] is empty. */
     fun bar(words: Words?, learned: Learned, lang: Lang, before: String, typed: String, capital: Boolean, correct: Boolean, refused: Set<String>): List<Suggestion> {
         if (typed.isEmpty()) {
-            val list = (learned.after(before) + (follow[lang]!![lang.down(before)]?.split(' ') ?: emptyList()) + starts[lang]!!).distinctBy { lang.down(it) }.take(3)
+            val list = (learned.after(before) + (follow[lang]?.get(lang.down(before))?.split(' ') ?: emptyList()) + starts[lang]!!).distinctBy { lang.down(it) }.take(3)
             return list.map { w -> Suggestion(if (capital) lang.title(w) else if (w == "The") "the" else w, Slot.PLAIN) }
         }
         words ?: return emptyList()
         val low = lang.down(typed).replace('’', '\'')
+        if (lang.way == Way.HANGUL) {
+            // Korean words take so many endings that an unknown one is rarely wrong. So nothing is corrected.
+            val more = (learned.starting(low).take(1) + words.complete(low, 4)).distinct().filter { it != typed }.take(2)
+            return listOf(Suggestion(typed, if (words.has(low) || learned.knows(low)) Slot.PLAIN else Slot.TYPED)) + more.map { Suggestion(it, Slot.PLAIN) }
+        }
         // l'ami, dell'arte: a short word glued on. What follows is looked up by itself.
         val cut = if (lang == Lang.FR || lang == Lang.IT) low.indexOf('\'') else -1
         if (cut in 1..6 && cut < low.length - 1 && words.complete(low, 1).isEmpty() && !words.has(low)) {

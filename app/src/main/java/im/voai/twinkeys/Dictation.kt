@@ -38,7 +38,7 @@ class Dictation(private val context: Context, private val connection: () -> Inpu
             override fun onEndOfSpeech() {}
             override fun onEvent(t: Int, b: Bundle?) {}
         })
-        space = connection()?.getTextBeforeCursor(1, 0)?.lastOrNull()?.let { !it.isWhitespace() } ?: false
+        space = if (lang.converts) false else connection()?.getTextBeforeCursor(1, 0)?.lastOrNull()?.let { !it.isWhitespace() } ?: false
         r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang.speech).putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))

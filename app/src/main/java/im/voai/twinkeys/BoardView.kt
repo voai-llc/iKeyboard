@@ -103,6 +103,14 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     }
     var listening = false; set(v) { field = v; invalidate() }
     var bar: List<Suggestion> = emptyList(); set(v) { field = v; invalidate() }
+    /** For Japanese and Chinese, in place of the suggestions. */
+    val picks = Picks(this)
+    /** Something typed is still waiting for its final form. */
+    var composing = false; private set
+    fun offerWays(items: List<String>, mark: Int, composing: Boolean) { this.composing = composing; picks.set(items, mark); if (layer == Layer.PICKS && !composing) show(home()); invalidate() }
+    private val above get() = if (lang.converts && query == null) Head.WORDS else head
+    /** Emoji are searched for in English, which needs Latin letters. */
+    private val typing get() = if (query != null && lang.way != Way.WORDS) Lang.EN else lang
     /** Just copied: iOS 27 offers it above the keys, in place of the suggestions. Holding it opens everything copied. */
     var offer: Clip? = null; set(v) { if (field !== v) { field = v; invalidate() } }
     /** Not null while searching emoji: the letters go here and not into the app. */
@@ -118,7 +126,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     private val m get() = board.m
     val pane = EmojiPane(this)
     val clipPane = ClipPane(this)
-    private val page get() = layer == Layer.EMOJI || layer == Layer.CLIPS
+    private val page get() = layer == Layer.EMOJI || layer == Layer.CLIPS || layer == Layer.PICKS
     fun clipsChanged() { if (layer == Layer.CLIPS) { clipPane.update(host.clips()); invalidate() } }
     private val icons = Icons()
     private val face: Typeface = resources.getFont(R.font.inter_tight)
@@ -150,13 +158,13 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     val slotW get() = (m.width - if (canPaste) 42 * m.scale else 0f) / 3
     val fixSlot get() = if (offer == null && keysShown && query == null && home() != Layer.PAD) bar.indexOfFirst { it.slot == Slot.FIX } else -1
     fun held(k: Key) = touches.values.any { it.key === k && (it.mode == Mode.KEY || it.mode == Mode.HELD || it.mode == Mode.POPUP) }
-    fun strong(k: Key) = k.kind == Kind.RETURN && enter != Enter.RETURN
+    fun strong(k: Key) = k.kind == Kind.RETURN && enter != Enter.RETURN && !composing
     /** Keys that show a preview right now. */
     fun callouts(): List<Key> = if (!preview || !keysShown || layer == Layer.PAD || layer == Layer.PAD_SYMBOLS) emptyList()
-        else (touches.values.filter { it.mode == Mode.KEY }.mapNotNull { it.key } + listOfNotNull(lingering)).filter { it.kind == Kind.CHAR }.distinct()
+        else (touches.values.filter { it.mode == Mode.KEY }.mapNotNull { it.key } + listOfNotNull(lingering)).filter { it.kind == Kind.CHAR || it.kind == Kind.KANA }.distinct()
     fun popupBox(): RectF? = popup?.let { RectF(it.x, it.y, it.x + it.w, it.y + 66) }
     fun menuBox(): RectF? = if (menu) RectF(4.5f, menuY, 233.5f, menuY + menuH) else null
-    fun drawBase(c: Canvas) { pane.tick(); clipPane.tick(); c.save(); c.scale(d, d); drawBoard(c); c.restore() }
+    fun drawBase(c: Canvas) { pane.tick(); clipPane.tick(); picks.tick(); c.save(); c.scale(d, d); drawBoard(c); c.restore() }
     fun drawOver(c: Canvas, what: Int) {
         c.save(); c.scale(d, d); if (what == 0) drawGhost(c); c.translate(0f, HEAD)
         when (what) { 0 -> { drawTrail(c); c.translate(left, 0f); callouts().forEach { drawCallout(c, it) } }; 1 -> popup?.let { drawPopup(c, it) }; 2 -> if (menu) drawMenu(c) }
@@ -166,7 +174,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     // ---- State ----
 
     fun setup(lang: Lang, field: Field, globe: Boolean, enter: Enter, hand: Int) {
-        reset(); this.lang = lang; this.field = field; this.globe = globe; this.enter = enter; this.hand = hand
+        reset(); composing = false; picks.set(emptyList(), -1); this.lang = lang; this.field = field; this.globe = globe; this.enter = enter; this.hand = hand
         query = null; layer = home(); rebuild(); host.resized()
     }
     fun reset() {
@@ -177,7 +185,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     fun unlockShift() { shift = Shift.OFF; invalidate() }
 
     private fun show(l: Layer) {
-        layer = l
+        layer = l; picks.open(l == Layer.PICKS)
         if (l == Layer.CLIPS) { query = null; rebuild(); clipPane.open(full, m, host.clips()); host.resized() }
         else if (l == Layer.EMOJI) { query = null; rebuild(); pane.open(full, m, host.recentEmoji()); host.resized() } else rebuild()
     }
@@ -187,8 +195,8 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         val w = if (oneHand) full * .84f else full
         left = if (oneHand && hand > 0) full - w else 0f
         // Searching emoji needs the bar for what it finds.
-        val pad = home() == Layer.PAD; val bare = head == Head.NONE && query == null
-        board = Layouts.build(if (page) Layer.LETTERS else layer, lang, field, globe, sizes(w, compact, pad, bare), mic, close, gboard)
+        val pad = home() == Layer.PAD; val bare = above == Head.NONE && query == null
+        board = Layouts.build(if (page) Layer.LETTERS else layer, typing, field, globe, sizes(w, compact, pad, bare), mic, close, gboard)
         requestLayout(); invalidate()
     }
     /** Upright, the keyboard takes [share] of the screen. On its side that would leave no usable keys. */
@@ -208,7 +216,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     fun openEmoji() = show(Layer.EMOJI)
     private fun search(s: String?) {
         val was = query != null; query = s; found = if (s == null) emptyList() else EmojiData.search(s).ifEmpty { if (s.isBlank()) host.recentEmoji() else emptyList() }; foundScroll = 0f
-        if (was != (s != null)) { if (head == Head.NONE) rebuild(); host.resized(); requestLayout() }
+        if (was != (s != null)) { if (head == Head.NONE || lang.way != Way.WORDS) rebuild(); host.resized(); requestLayout() }
         invalidate()
     }
 
@@ -229,7 +237,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
 
     override fun onDraw(c: Canvas) {
         if (glass) return
-        pane.tick(); clipPane.tick()
+        pane.tick(); clipPane.tick(); picks.tick()
         c.save(); c.scale(d, d)
         drawGhost(c)
         val h = height / d
@@ -252,9 +260,10 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         c.translate(0f, HEAD)
         if (layer == Layer.EMOJI) pane.draw(c, look, text, icons)
         else if (layer == Layer.CLIPS) clipPane.draw(c, look, text, icons)
+        else if (layer == Layer.PICKS) { picks.drawPage(c, full, m, look, text, touches.values.firstOrNull { it.mode == Mode.PICK }?.slot ?: -1); down(c, full - 23, true) }
         else {
             c.save(); c.translate(left, 0f)
-            if (query == null && home() != Layer.PAD && head != Head.NONE) drawBar(c)
+            if (query == null && home() != Layer.PAD && above != Head.NONE) drawBar(c)
             for (k in board.keys) drawKey(c, k)
             c.restore()
             if (left > 0 || m.width < full - 1) {
@@ -285,9 +294,18 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         text.textSize = 12.5f; text.color = look.soft; c.drawText("Paste from Clipboard", x, y + 14.5f, text); text.letterSpacing = 0f
     }
 
+    /** The little arrow that opens the page with all ways to write it, and closes it. */
+    private fun down(c: Canvas, x: Float, up: Boolean) { c.save(); c.rotate(if (up) -90f else 90f, x, m.bar / 2); icons.chevron(c, x, m.bar / 2, look.soft, true); c.restore() }
     private fun drawBar(c: Canvas) {
         offer?.let { return drawOffer(c, it) }
-        if (head == Head.TOOLS) return Tool.entries.forEachIndexed { i, t ->
+        if (lang.converts) {
+            picks.drawLine(c, m.width, m, look, text, touches.values.firstOrNull { it.mode == Mode.PICK }?.slot ?: -1)
+            val x = m.width - 21
+            if (touches.values.any { it.mode == Mode.BAR }) { fill.color = look.held; c.drawCircle(x, m.bar / 2, 18f, fill) }
+            if (composing) down(c, x, false) else if (canPaste) icons.clipboard(c, x, m.bar / 2, look.soft, .82f)
+            return
+        }
+        if (above == Head.TOOLS) return Tool.entries.forEachIndexed { i, t ->
             val x = (i + .5f) * toolW
             if (touches.values.any { it.mode == Mode.BAR && it.slot == i }) { fill.color = look.held; c.drawCircle(x, m.bar / 2, 19f, fill) }
             icons.tool(c, t, x, m.bar / 2, look.soft, hand)
@@ -328,7 +346,8 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         c.restore()
     }
 
-    private fun shown(k: Key) = if (k.kind == Kind.CHAR && layer == Layer.LETTERS && shift != Shift.OFF) lang.up(k.text) else k.text
+    private fun shown(k: Key) = if (k.kind == Kind.KANA) k.text[(touches.values.firstOrNull { it.key === k }?.flick ?: 0).coerceAtMost(k.text.length - 1)].toString()
+        else if (k.kind == Kind.CHAR && layer == Layer.LETTERS && shift != Shift.OFF) typing.up(k.text) else k.text
 
     private fun drawKey(c: Canvas, k: Key) {
         val s = m.scale
@@ -342,7 +361,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
             }
             return
         }
-        val strong = k.kind == Kind.RETURN && enter != Enter.RETURN
+        val strong = strong(k)
         fill.color = if (strong) look.blue else if (down) look.held else look.key
         if (strong && down) fill.alpha = 170
         if (!glass) c.drawRoundRect(k.x, k.y, k.x + k.w, k.y + k.h, keyRadius, keyRadius, fill)
@@ -357,8 +376,12 @@ class BoardView(context: Context, private val host: Host) : View(context) {
             Kind.DELETE -> icons.delete(c, k.cx, k.cy, ink)
             Kind.LAYER -> label(c, k.text, k.cx, k.cy + 5.7f * s, 18f * s, ink, spread = .035f)
             Kind.EMOJI -> icons.smile(c, k.cx, k.cy, ink, .76f)
-            Kind.RETURN -> enterIcon(c, k, if (strong) 0xFFFFFFFF.toInt() else ink)
-            Kind.SPACE -> if (globe && !trackpad) { text.textScaleX = .8f; label(c, lang.mark, k.x + k.w - 11 * s, k.y + k.h - 6.5f * s, 13 * s, look.faint); text.textScaleX = 1f }
+            Kind.KANA -> if (k.text[0] == '、') label(c, "、。？！", k.cx + 2 * s, k.cy + 4 * s, 17 * s, ink) else glyph(c, k.text.take(1), k.cx, k.cy + .25f * s, 1.05f, ink)
+            Kind.MARK -> label(c, "゛゜小", k.cx + 3 * s, k.cy + 6 * s, 17 * s, if (composing || trackpad) ink else look.faint)
+            Kind.LEFT, Kind.RIGHT -> icons.tool(c, if (k.kind == Kind.LEFT) Tool.LEFT else Tool.RIGHT, k.cx, k.cy, ink, 0)
+            Kind.RETURN -> if (composing && lang.converts) label(c, if (lang.japanese) "確定" else if (lang == Lang.ZT) "確認" else "确认", k.cx, k.cy + 6 * s, 17 * s, ink) else enterIcon(c, k, if (strong) 0xFFFFFFFF.toInt() else ink)
+            Kind.SPACE -> if (lang.converts && !trackpad && (composing || lang.way == Way.KANA)) label(c, if (!composing) "空白" else if (lang.japanese) "次候補" else if (lang == Lang.ZT) "選定" else "选定", k.cx, k.cy + 6 * s, 17 * s, ink)
+                else if (globe && !trackpad) { text.textScaleX = .8f; label(c, typing.mark, k.x + k.w - (if (lang.converts && query == null) 5 + 5.2f * typing.mark.length else 11f) * s, k.y + k.h - 6.5f * s, 13 * s, look.faint); text.textScaleX = 1f }
             else -> {}
         }
     }
@@ -458,13 +481,17 @@ class BoardView(context: Context, private val host: Host) : View(context) {
 
     // ---- Touch ----
 
-    private enum class Mode { KEY, HELD, POPUP, TRACKPAD, BAR, MENU, GRID, SCROLL, FOUND, DRAW, CLIP, CLIP_SCROLL, DONE }
+    private enum class Mode { KEY, HELD, POPUP, TRACKPAD, BAR, MENU, GRID, SCROLL, FOUND, DRAW, CLIP, CLIP_SCROLL, PICK, PICK_SCROLL, DONE }
     private inner class Touch(val id: Int, var x: Float, var y: Float) {
         var key: Key? = null
         var mode = Mode.KEY
         /** Started on 123 or shift: sliding to a key types it and goes back. */
         var slide = false
         var slot = -1
+        /** Which of a kana key's letters: 0 its own, then left, up, right, down. */
+        var flick = 0
+        /** What is under the finger right after 123 was pressed. Letting go there does nothing. */
+        var origin: Key? = null
         var step = 0
         val trace = arrayListOf(floatArrayOf(x, y))
         var clip: Clip? = null
@@ -501,19 +528,31 @@ class BoardView(context: Context, private val host: Host) : View(context) {
 
     private fun down(id: Int, x: Float, y: Float) {
         // The next finger finishes the key before it, so fast typing keeps its order.
-        touches.values.filter { it.mode == Mode.KEY && it.key?.kind.let { k -> k == Kind.CHAR || k == Kind.SPACE } }.forEach { finish(it); it.mode = Mode.DONE }
+        touches.values.filter { it.mode == Mode.KEY && it.key?.kind.let { k -> k == Kind.CHAR || k == Kind.SPACE || k == Kind.KANA } }.forEach { finish(it); it.mode = Mode.DONE }
         val t = Touch(id, x, y); touches[id] = t
         if (menu) { t.mode = Mode.MENU; menuMove(x, y); return }
         if (layer == Layer.EMOJI) return paneDown(t)
         if (layer == Layer.CLIPS) return clipDown(t)
+        if (layer == Layer.PICKS) {
+            picks.stop(); t.mode = Mode.DONE
+            if (y < m.bar) { if (x > full - 60) { host.click(Click.MODIFIER); show(home()) } } else { t.slot = picks.at(x, y); t.mode = Mode.PICK }
+            return
+        }
         if (query != null && y < m.bar - 4) {
             t.mode = Mode.FOUND
             if (y < 0 && x > full - 54) { t.mode = Mode.DONE; host.click(Click.MODIFIER); search(null) }
             return
         }
         if (hand != 0 && (x < left || x > left + m.width)) { t.mode = Mode.DONE; host.click(Click.MODIFIER); host.hand(0); return }
-        val k = board.at(x - left, if (head == Head.NONE && query == null && y >= 0) maxOf(y, m.bar) else y)
-        if (k == null && y in 0f..m.bar && head == Head.TOOLS && offer == null && home() != Layer.PAD) {
+        val k = board.at(x - left, if (above == Head.NONE && query == null && y >= 0) maxOf(y, m.bar) else y)
+        if (k == null && y in 0f..m.bar && lang.converts && offer == null && query == null && home() != Layer.PAD) {
+            if (x - left < m.width - 42) { picks.stop(); t.slot = picks.at(x - left, y); t.mode = Mode.PICK }
+            else if (composing) { t.mode = Mode.DONE; host.click(Click.MODIFIER); show(Layer.PICKS) }
+            else if (canPaste) { t.mode = Mode.BAR; t.slot = 3; t.later(450) { if (t.mode == Mode.BAR) { t.mode = Mode.DONE; host.click(Click.MODIFIER); show(Layer.CLIPS) } } }
+            else t.mode = Mode.DONE
+            return
+        }
+        if (k == null && y in 0f..m.bar && above == Head.TOOLS && offer == null && home() != Layer.PAD) {
             t.mode = Mode.BAR; t.slot = ((x - left) / toolW).toInt().coerceIn(Tool.entries.indices)
             when (val tool = Tool.entries[t.slot]) {
                 Tool.LEFT, Tool.RIGHT -> { host.click(Click.MODIFIER); step(t, if (tool == Tool.LEFT) -1 else 1, 380) }
@@ -530,11 +569,13 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         t.key = k
         when (k.kind) {
             Kind.CHAR -> { host.click(Click.KEY); hold(t) }
+            Kind.KANA, Kind.MARK -> host.click(Click.KEY)
+            Kind.LEFT, Kind.RIGHT -> { host.click(Click.MODIFIER); t.mode = Mode.HELD; arrow(t, if (k.kind == Kind.LEFT) -1 else 1, 380) }
             Kind.SPACE -> { host.click(Click.SPACE); if (query == null) t.later(450) { t.mode = Mode.TRACKPAD; t.ax = t.x; t.ay = t.y; invalidate() } }
             Kind.RETURN, Kind.MIC, Kind.HIDE, Kind.EMOJI -> { host.click(if (k.kind == Kind.RETURN) Click.RETURN else Click.MODIFIER); if (k.strip && k.kind == Kind.EMOJI) t.later(400) { openMenu(t) } }
             Kind.GLOBE -> { host.click(Click.MODIFIER); t.later(400) { openMenu(t) } }
             Kind.DELETE -> { host.click(Click.DELETE); erase(0); t.mode = Mode.HELD; t.later(300) { repeat(t) } }
-            Kind.LAYER -> { host.click(Click.MODIFIER); show(k.to); t.key = board.at(x - left, y); t.slide = true; t.mode = Mode.HELD }
+            Kind.LAYER -> { host.click(Click.MODIFIER); show(k.to); t.key = board.at(x - left, y); t.origin = t.key; t.slide = true; t.mode = Mode.HELD }
             Kind.SHIFT -> {
                 host.click(Click.MODIFIER)
                 val now = SystemClock.uptimeMillis()
@@ -546,6 +587,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     }
 
     private fun step(t: Touch, by: Int, wait: Long) { host.cursor(by, 0); t.later(wait) { if (t.mode == Mode.BAR) step(t, by, 70) } }
+    private fun arrow(t: Touch, by: Int, wait: Long) { host.cursor(by, 0); t.later(wait) { if (t.mode == Mode.HELD) arrow(t, by, 70) } }
     private fun use(tool: Tool) {
         if (tool == Tool.LEFT || tool == Tool.RIGHT) return // Already done on touch.
         host.click(Click.MODIFIER)
@@ -580,14 +622,20 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         val dx = x - t.x; t.x = x; t.y = y
         when (t.mode) {
             Mode.KEY, Mode.HELD -> {
+                if (t.key?.kind == Kind.KANA && !t.slide) {
+                    val a = x - t.sx; val b = y - t.sy
+                    t.flick = if (maxOf(abs(a), abs(b)) < 13 * m.scale) 0 else if (abs(a) > abs(b)) (if (a < 0) 1 else 3) else if (b < 0) 2 else 4
+                    if (t.flick >= t.key!!.text.length) t.flick = 0
+                    return
+                }
                 val k = board.at(x - left, y); val old = t.key
-                if (slide && !t.slide && t.mode == Mode.KEY && old?.kind == Kind.CHAR && layer == Layer.LETTERS && query == null) {
+                if (slide && lang.way == Way.WORDS && !t.slide && t.mode == Mode.KEY && old?.kind == Kind.CHAR && layer == Layer.LETTERS && query == null) {
                     t.trace += floatArrayOf(x, y)
                     // Far enough from where it started to be a drawing and not a sloppy tap.
                     if (kotlin.math.hypot(x - t.sx, y - t.sy) > 30 * m.scale) { t.stop(); t.mode = Mode.DRAW; t.key = null; return }
                 }
                 if (k === old) return
-                if (old?.kind == Kind.DELETE) { t.stop(); return }
+                if (old?.kind == Kind.DELETE || old?.kind == Kind.LEFT || old?.kind == Kind.RIGHT) { t.stop(); return }
                 if (t.slide || (old?.kind == Kind.CHAR && k?.kind == Kind.CHAR)) {
                     t.key = k; t.stop(); t.mode = if (k?.kind == Kind.CHAR) Mode.KEY else Mode.HELD
                     if (k?.kind == Kind.CHAR) hold(t)
@@ -605,6 +653,8 @@ class BoardView(context: Context, private val host: Host) : View(context) {
             Mode.DRAW -> t.trace += floatArrayOf(x, y)
             Mode.CLIP -> if (abs(y - t.sy) > 7) { t.mode = Mode.CLIP_SCROLL; t.ay = y }
             Mode.CLIP_SCROLL -> { clipPane.move(t.ay - y); t.ay = y }
+            Mode.PICK -> { val up = layer == Layer.PICKS; if (abs(if (up) y - t.sy else x - t.sx) > 7) { t.mode = Mode.PICK_SCROLL; t.ay = y } }
+            Mode.PICK_SCROLL -> if (layer == Layer.PICKS) { picks.move(t.ay - y); t.ay = y } else picks.move(-dx)
             Mode.FOUND -> foundScroll = (foundScroll - dx).coerceIn(0f, maxOf(0f, found.size * 44f + 16 - full))
             Mode.DONE -> {}
         }
@@ -614,7 +664,9 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         t.x = x; t.y = y; t.stop(); touches.remove(t.id)
         when (t.mode) {
             Mode.KEY, Mode.HELD, Mode.POPUP -> finish(t)
-            Mode.BAR -> if (offer != null) { host.click(Click.MODIFIER); host.paste(offer!!) } else if (head == Head.TOOLS) Tool.entries.getOrNull(t.slot)?.let { use(it) } else if (t.slot == 3) { host.click(Click.MODIFIER); host.pasteLast() } else if (bar.size > t.slot) { host.click(Click.MODIFIER); host.suggestion(t.slot) }
+            Mode.BAR -> if (offer != null) { host.click(Click.MODIFIER); host.paste(offer!!) } else if (above == Head.TOOLS) Tool.entries.getOrNull(t.slot)?.let { use(it) } else if (t.slot == 3) { host.click(Click.MODIFIER); host.pasteLast() } else if (bar.size > t.slot) { host.click(Click.MODIFIER); host.suggestion(t.slot) }
+            Mode.PICK -> if (t.slot in picks.items.indices) { host.click(Click.KEY); host.suggestion(t.slot); if (layer == Layer.PICKS) show(home()) }
+            Mode.PICK_SCROLL -> { speed?.computeCurrentVelocity(1000); picks.fling((if (layer == Layer.PICKS) speed?.yVelocity else speed?.xVelocity).let { it ?: 0f } / d) }
             Mode.MENU -> menuUp(x, y)
             Mode.GRID -> { pane.pressed?.let { host.click(Click.KEY); host.emoji(it.text) }; pane.pressed = null }
             Mode.SCROLL -> { speed?.computeCurrentVelocity(1000); pane.fling((speed?.xVelocity ?: 0f) / d) }
@@ -639,9 +691,11 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         t.stop()
         val k = t.key
         if (t.mode == Mode.POPUP) { val p = popup; popup = null; if (p != null) { if (layer == Layer.EMOJI) host.emoji(p.items[p.pick]) else type(p.items[p.pick], t) }; return }
-        if (k == null) return
+        if (k == null || (t.origin === k)) return
         when (k.kind) {
-            Kind.CHAR -> { type(shown(k), t); if (preview && layer != Layer.PAD) { lingering = k; timer.postDelayed({ if (lingering === k) { lingering = null; invalidate() } }, 60) } }
+            Kind.KANA -> type(k.text[t.flick].toString(), t)
+            Kind.MARK -> host.text("゛")
+            Kind.CHAR -> { type(shown(k), t); if (preview && keysShown && layer != Layer.PAD) { lingering = k; timer.postDelayed({ if (lingering === k) { lingering = null; invalidate() } }, 60) } }
             Kind.SPACE -> { val q = query; if (q != null) search("$q ") else host.space(); if (layer == Layer.NUMBERS || layer == Layer.SYMBOLS) show(Layer.LETTERS) }
             Kind.RETURN -> if (query != null) found.firstOrNull()?.let { host.emoji(it) } else { host.enter(); if (layer == Layer.NUMBERS || layer == Layer.SYMBOLS) show(Layer.LETTERS) }
             Kind.EMOJI -> show(Layer.EMOJI)
@@ -659,7 +713,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         if (shift == Shift.ON && !(shiftHeld && !t.slide)) shift = Shift.OFF
         if (q != null) search(q + s) else host.text(s)
         if (t.slide && (layer == Layer.NUMBERS || layer == Layer.SYMBOLS)) show(Layer.LETTERS)
-        else if (s == "'" && layer == Layer.NUMBERS && !lang.rtl) show(Layer.LETTERS)
+        else if ((s == "'" || s == "’") && layer == Layer.NUMBERS && !lang.rtl) show(Layer.LETTERS)
     }
 
     private fun menuMove(x: Float, y: Float) {

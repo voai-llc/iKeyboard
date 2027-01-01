@@ -106,7 +106,7 @@ class SetupActivity : Activity() {
             row("Add Sound Files…", "", true) { chooseFile(2, true) }
             if (own.any { it != null }) row("Use Built-in Sounds for All", "", true) { Sounds.reset(this@SetupActivity, settings); build() }
         }
-        group("LANGUAGES", "Tap the globe to go to the next language, or hold it to choose one. Words and suggestions work without internet.") {
+        group("LANGUAGES", "Tap the globe to go to the next language, or hold it to choose one. Words and suggestions work without internet. Sliding over the letters to type is not for Korean, Japanese and Chinese.") {
             for (l in Lang.entries) langSwitch(l)
         }
         group("TYPING", "Auto-Correction fixes whole words in English. In the other languages it only adds missing accents.") {
@@ -123,7 +123,7 @@ class SetupActivity : Activity() {
                     .setNegativeButton("Cancel", null).setPositiveButton("Reset") { _, _ -> filesDir.listFiles { f -> f.name.startsWith("learned") }?.forEach { it.delete() }; settings.store.edit().putInt("forget", settings.store.getInt("forget", 0) + 1).apply() }.show()
             }
             row("Licenses", "", false) {
-                AlertDialog.Builder(this@SetupActivity).setTitle("Licenses").setMessage(LICENSES + "\n\n" + assets.open("inter_license.txt").bufferedReader().readText()).setPositiveButton("OK", null).show()
+                AlertDialog.Builder(this@SetupActivity).setTitle("Licenses").setMessage(LICENSES + "\n\n" + assets.open("inter_license.txt").bufferedReader().readText() + "\n\n" + assets.open("mozc_license.txt").bufferedReader().readText()).setPositiveButton("OK", null).show()
             }
         }
         list.addView(View(this), LinearLayout.LayoutParams(1, 32.dp()))
@@ -267,6 +267,6 @@ class SetupActivity : Activity() {
     }
 
     companion object {
-        const val LICENSES = "English, Spanish, Portuguese, French, German, Italian, Dutch, Polish, Turkish and Russian word lists: Android Open Source Project, Apache License 2.0, changed.\n\nArabic, Indonesian, Malay and Filipino word lists: FrequencyWords by Hermit Dave (github.com/hermitdave/FrequencyWords), from OpenSubtitles, CC BY-SA 4.0, changed. The changed lists are under the same license.\n\nEmoji names: Unicode, Inc., Unicode License v3 (unicode.org/license.txt).\n\nLiquid glass effect: Backdrop by Kyant (github.com/Kyant0/AndroidLiquidGlass), Apache License 2.0. Jetpack Compose: Android Open Source Project, Apache License 2.0.\n\niKeyboard is not made by or connected with Apple.\n\nInter Tight font:"
+        const val LICENSES = "English, Spanish, Portuguese, French, German, Italian, Dutch, Polish, Turkish and Russian word lists: Android Open Source Project, Apache License 2.0, changed.\n\nArabic, Indonesian, Malay, Filipino and Korean word lists: FrequencyWords by Hermit Dave (github.com/hermitdave/FrequencyWords), from OpenSubtitles, CC BY-SA 4.0, changed. The changed lists are under the same license.\n\nJapanese dictionary: Mozc by Google Inc. and others (github.com/google/mozc), changed. Its licenses are below.\n\nChinese dictionaries: Android Open Source Project (PinyinIME), Apache License 2.0, changed. Traditional Chinese made with OpenCC by BYVoid (github.com/BYVoid/OpenCC), Apache License 2.0.\n\nEmoji names: Unicode, Inc., Unicode License v3 (unicode.org/license.txt).\n\nLiquid glass effect: Backdrop by Kyant (github.com/Kyant0/AndroidLiquidGlass), Apache License 2.0. Jetpack Compose: Android Open Source Project, Apache License 2.0.\n\niKeyboard is not made by or connected with Apple.\n\nInter Tight font:"
     }
 }

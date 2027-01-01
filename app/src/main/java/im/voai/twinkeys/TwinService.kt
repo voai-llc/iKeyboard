@@ -37,6 +37,8 @@ class TwinService : InputMethodService(), Host {
     private val main = Handler(Looper.getMainLooper())
     /** The word lists used last. Each takes some memory, so only three are kept. */
     private val lists = object : LinkedHashMap<Lang, Words>(8, .75f, true) { override fun removeEldestEntry(e: Map.Entry<Lang, Words>) = size > 3 }
+    /** What turns sounds into Japanese or Chinese. Only the last one is kept: it takes the most memory. */
+    private var engine: Pair<String, Engine>? = null
     @Volatile private var turn = 0
     private var forgot = 0
     private var started = false
@@ -65,7 +67,17 @@ class TwinService : InputMethodService(), Host {
     }
 
     private fun loadWords(lang: Lang) {
+        typist.settle(); typist.forget()
         typist.lang = lang; typist.words = lists[lang]; typist.learned = learnedFor(lang)
+        if (lang.converts) {
+            val name = if (lang.japanese) "ja.bin" else "${lang.code}.bin"
+            typist.engine = engine?.takeIf { it.first == name }?.second
+            if (typist.engine == null) work.execute {
+                val e = assets.open(name).readBytes().let { if (lang.japanese) Japanese(it) else Chinese(it) }
+                main.post { engine = name to e; if (typist.lang == lang) { typist.engine = e; typist.forget(); refresh(late = true) } }
+            }
+            return
+        }
         if (lists[lang] == null) work.execute {
             val w = Words(assets.open("${lang.code}.txt"), lang)
             main.post { lists[lang] = w; if (typist.lang == lang) { typist.words = w; refresh() } }
@@ -106,7 +118,7 @@ class TwinService : InputMethodService(), Host {
         val v = view ?: return
         // Apps restart the keyboard whenever they change the text themselves, such as a chat after sending.
         // Keep the page, caps lock and any finger that is down.
-        if (restarting && started && v.field == fieldOf(info.inputType) && v.lang == settings.lang && v.hand == settings.hand && v.langs == settings.langs) {
+        if (restarting && started && v.field == fieldOf(info.inputType) && (v.lang == settings.lang || v.lang == langFor(info)) && v.hand == settings.hand && v.langs == settings.langs) {
             window.window?.insetsController?.hide(WindowInsets.Type.captionBar()); typist.start(info, true); v.enter = typist.enterKind(); val offer = v.offer; refresh(); v.offer = offer; cursorAt = info.initialSelStart; watchCursor(); return
         }
         started = true; capital = null
@@ -119,13 +131,20 @@ class TwinService : InputMethodService(), Host {
         // Hides the arrow and keyboard buttons that Android draws over a keyboard (Android 14 and newer).
         window.window?.insetsController?.hide(WindowInsets.Type.captionBar())
         clips.look()
-        typist.start(info); loadWords(settings.lang)
+        typist.start(info); val lang = langFor(info); loadWords(lang)
         v.slide = settings.on(Settings.SLIDE) && typist.wordy
         v.langs = settings.langs
-        v.setup(settings.lang, fieldOf(info.inputType), v.langs.size > 1, typist.enterKind(), settings.hand)
+        v.setup(lang, fieldOf(info.inputType), v.langs.size > 1, typist.enterKind(), settings.hand)
         val offer = clips.fresh
         v.unlockShift(); v.bar = emptyList(); refresh(); cursorAt = info.initialSelStart; watchCursor()
         v.offer = offer; canPaste() // Typing puts the suggestions back.
+    }
+    /** Passwords and e-mail addresses take Latin letters, and some apps take nothing that is still being put together. */
+    private fun langFor(info: EditorInfo): Lang {
+        val l = settings.lang; if (l.way == Way.WORDS) return l
+        val kind = info.inputType and InputType.TYPE_MASK_VARIATION; val text = info.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT
+        return if (info.inputType == InputType.TYPE_NULL || text && kind in listOf(InputType.TYPE_TEXT_VARIATION_PASSWORD, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD, InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
+                InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS)) Lang.EN else l
     }
     private fun dress(v: BoardView) {
         v.dress(settings, resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
@@ -172,12 +191,12 @@ class TwinService : InputMethodService(), Host {
     }
 
     override fun onFinishInputView(finishing: Boolean) {
-        super.onFinishInputView(finishing); started = false; erasing = false; ending = null; anchor = null; view?.ghost = null
+        typist.settle(); super.onFinishInputView(finishing); started = false; erasing = false; ending = null; anchor = null; view?.ghost = null
         dictation.stop(); view?.reset(); val all = learned.values.toList(); work.execute { all.forEach { it.save() } }
     }
     override fun onDestroy() { settings.store.unregisterOnSharedPreferenceChangeListener(watch); owner?.close(); clips.close(); dictation.stop(); sounds.close(); work.shutdown(); super.onDestroy() }
 
-    override fun onUpdateSelection(os: Int, oe: Int, s: Int, e: Int, cs: Int, ce: Int) { super.onUpdateSelection(os, oe, s, e, cs, ce); cursorAt = if (s == e) s else -2; if (!erasing) refresh(late = true) }
+    override fun onUpdateSelection(os: Int, oe: Int, s: Int, e: Int, cs: Int, ce: Int) { super.onUpdateSelection(os, oe, s, e, cs, ce); cursorAt = if (s == e) s else -2; typist.moved(s, e, cs, ce); if (!erasing) refresh(late = true) }
 
     override fun onComputeInsets(out: Insets) {
         super.onComputeInsets(out)
@@ -198,6 +217,16 @@ class TwinService : InputMethodService(), Host {
         if (!late) v.offer = null
         val mine = ++turn
         ending = null; if (!late) cursorAt = -2; placeGhost()
+        if (typist.lang.converts) {
+            v.bar = emptyList(); val raw = typist.raw
+            if (raw.isEmpty() && !settings.on(Settings.PREDICT)) { v.offerWays(emptyList(), -1, false); return }
+            val done = typist.ready()
+            if (done != null) { v.offerWays(done.map { it.text }, typist.at, raw.isNotEmpty()); return }
+            val ask = typist.asking()
+            work.execute { if (mine == turn) { val all = ask(); main.post { if (mine == turn && typist.raw == raw) { typist.remember(raw, all); v.offerWays(all.map { it.text }, typist.at, raw.isNotEmpty()) } } } }
+            return
+        }
+        v.offerWays(emptyList(), -1, false)
         val s = if (settings.on(Settings.PREDICT) || settings.on(Settings.CORRECT)) typist.spot() else null
         if (s == null) { v.bar = emptyList(); return }
         work.execute {
@@ -221,8 +250,8 @@ class TwinService : InputMethodService(), Host {
         if (step == 0) refresh() else if (!erasing) { erasing = true; turn++; ending = null; placeGhost(); view?.bar = emptyList() }
     }
     override fun deleted() { erasing = false; refresh(late = true) }
-    override fun suggestion(index: Int) { view?.bar?.getOrNull(index)?.let { typist.pick(it); refresh() } }
-    override fun emoji(s: String) { view?.offer = null; typist.emoji(s); settings.recent = (listOf(s) + settings.recent).distinct().take(30) }
+    override fun suggestion(index: Int) { if (typist.lang.converts) { view?.picks?.items?.getOrNull(index)?.let { t -> typist.ways().firstOrNull { it.text == t }?.let { c -> dictation.stop(); typist.take(c); refresh() } }; return }; view?.bar?.getOrNull(index)?.let { typist.pick(it); refresh() } }
+    override fun emoji(s: String) { view?.offer = null; typist.emoji(s); if (typist.lang.converts) refresh(); settings.recent = (listOf(s) + settings.recent).distinct().take(30) }
     override fun drawn(line: List<FloatArray>, keys: Map<Char, FloatArray>, key: Float) {
         val w = typist.words ?: return
         val v = view ?: return
@@ -233,7 +262,7 @@ class TwinService : InputMethodService(), Host {
     override fun clips() = clips.list()
     override fun paste(c: Clip) { dictation.stop(); clips.used(); typist.emoji(c.text); refresh() }
     override fun pasteLast() {
-        dictation.stop(); val t = clips.now(); clips.used()
+        dictation.stop(); typist.settle(); val t = clips.now(); clips.used()
         // A picture is for the app itself to paste, if it can.
         if (t.isNullOrEmpty()) currentInputConnection?.performContextMenuAction(android.R.id.paste) else typist.emoji(t)
         refresh()
@@ -242,12 +271,13 @@ class TwinService : InputMethodService(), Host {
     override fun dropClip(c: Clip?) { if (c == null) clips.clear() else clips.remove(c) }
     override fun recentEmoji() = settings.recent
     override fun resized() { view?.requestLayout() }
-    override fun language(lang: Lang) { settings.lang = lang; loadWords(lang); view?.let { it.setup(lang, it.field, it.globe, it.enter, it.hand) }; refresh() }
+    override fun language(lang: Lang) { dictation.stop(); settings.lang = lang; loadWords(lang); view?.let { it.setup(lang, it.field, it.globe, it.enter, it.hand) }; refresh() }
     override fun hand(side: Int) { settings.hand = side; view?.let { it.setup(it.lang, it.field, it.globe, it.enter, side) }; refresh() }
     override fun settings() { requestHideSelf(0); startActivity(Intent(this, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     override fun otherKeyboards() { getSystemService(InputMethodManager::class.java).showInputMethodPicker() }
 
     override fun cursor(dx: Int, dy: Int) {
+        if (typist.settle()) { refresh(); if (typist.lang.converts) return }
         val c = currentInputConnection ?: return
         // Arrow keys would jump out of the field at its ends, so check that there is text to move over.
         repeat(minOf(kotlin.math.abs(dx), 12)) {
@@ -263,9 +293,10 @@ class TwinService : InputMethodService(), Host {
     }
 
     override fun hide() { dictation.stop(); requestHideSelf(0) }
-    override fun selectAll() { dictation.stop(); currentInputConnection?.performContextMenuAction(android.R.id.selectAll) }
+    override fun selectAll() { dictation.stop(); typist.settle(); currentInputConnection?.performContextMenuAction(android.R.id.selectAll) }
     override fun mic() {
         if (dictation.on) return dictation.stop()
+        if (typist.settle()) refresh()
         if (dictation.possible() && dictation.allowed()) return dictation.start(typist.lang)
         // Otherwise use a voice keyboard, if the phone has one.
         val imm = getSystemService(InputMethodManager::class.java)

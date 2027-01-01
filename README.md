@@ -25,12 +25,19 @@ Then open iKeyboard and follow the three steps.
 
 ## Languages
 
-English, Arabic, Indonesian, Malay, Filipino, Spanish, Portuguese, French, German, Italian, Dutch, Polish, Turkish and Russian.
+English, Arabic, Indonesian, Malay, Filipino, Spanish, Portuguese, French, German, Italian, Dutch, Polish, Turkish, Russian, Korean, Japanese and Chinese.
 
 ![The Indonesian, Spanish, French, German, Turkish and Russian keyboards](docs/languages.png)
 
+- Korean: the letters join into blocks as you type
+- Japanese: the iPhone's kana keyboard (slide from あ for い, う, え and お) or Romaji, with kanji
+- Chinese: Pinyin, Simplified or Traditional. First letters are enough for common words: `nh` for 你好
+
+![The Korean, Japanese and Chinese keyboards](docs/korean-japanese-chinese.png)
+
 Turn them on in the app under Languages. Your phone's own language is on from the start. Tap the globe for the next one, or hold it to choose.
 Each has its own word list for suggestions and slide to type. Whole words are corrected in English only; the others get missing accents.
+Sliding to type does not work in Korean, Japanese and Chinese.
 
 To add a language, add a line to `Lang` in `Layouts.kt`, its first words in `Words.kt`, and its word list with `tools/make_data.py`.
 
@@ -67,10 +74,11 @@ That folder is not in git. Keep a copy of yours: updates only install over an ap
 Everything is in `app/src/main/java/im/voai/twinkeys/` (Twinkeys was the first name).
 
 - `BoardView.kt`: drawing and touch. `Layouts.kt`: keys and sizes. `Look.kt`: colours and icons. `PickActivity.kt`: the cards to choose a look from. `EmojiPane.kt`: emoji page
+- `Convert.kt`: Korean blocks, kana, and the conversion to kanji and Chinese characters. `Picks.kt`: the row and page to choose them from
 - `Glass.kt`: the glass, and the blur of the app behind
 - `Words.kt`: suggestions and corrections. `Swipe.kt`: slide to type. `Typist.kt`: changes to the text
 - `TwinService.kt`: the Android keyboard service. `Sounds.kt`: key sounds. `Clips.kt`: clipboard
-- `tools/make_data.py` makes the word and emoji lists, `tools/make_sounds.py` the key sounds
+- `tools/make_data.py` makes the word and emoji lists, `tools/make_cjk.py` the Korean, Japanese and Chinese data, `tools/make_sounds.py` the key sounds
 
 ## License
 

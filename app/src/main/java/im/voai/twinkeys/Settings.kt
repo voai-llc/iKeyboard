@@ -21,7 +21,7 @@ class Settings(private val context: Context, private val trial: Pair<Choice, Int
             store.getString("langs", null)?.split(' ')?.mapNotNull { n -> Lang.entries.firstOrNull { it.name == n } }?.takeIf { it.isNotEmpty() }?.let { return it }
             // Before 1.6 there were only English and Arabic, with Arabic on unless it was turned off.
             val old = context.packageManager.getPackageInfo(context.packageName, 0).let { it.firstInstallTime != it.lastUpdateTime }
-            val phone = Resources.getSystem().configuration.locales.let { l -> Lang.of(List(l.size()) { l[it].language }) }
+            val phone = Resources.getSystem().configuration.locales.let { l -> Lang.of(List(l.size()) { l[it].let { x -> if (x.language == "zh") x.toLanguageTag() else x.language } }) }
             return (listOf(Lang.EN) + (if (old && on("arabic")) listOf(Lang.AR) else emptyList()) + phone).distinct().also { langs = it }
         }
         set(v) = store.edit().putString("langs", v.joinToString(" ") { it.name }).apply()

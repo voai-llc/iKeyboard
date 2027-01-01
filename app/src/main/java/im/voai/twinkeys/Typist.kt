@@ -16,6 +16,14 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
     var wordy = false; private set
     /** The app asked for no suggestions. They are still offered, but nothing is changed or learned unasked. */
     private var careful = false
+    var engine: Engine? = null
+    /** What is being put together and can still change: key presses, or the sounds of Japanese and Chinese. */
+    var raw = ""; private set
+    /** The way to write it that the space bar is on, or -1. */
+    var mark = -1; private set
+    private var found: Pair<String, List<Cand>>? = null
+    private var said = ""; set(v) { field = v; if (raw.isEmpty()) found = null }
+    private val sound = StringBuilder(); private val wrote = StringBuilder()
     private val free get() = wordy && !careful
     private var private = false
     private val refused = HashSet<String>()
@@ -27,6 +35,10 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
 
     fun start(info: EditorInfo, again: Boolean = false) {
         this.info = info; undo = null; autoSpace = false; spaceAt = 0; ready = null; drawn = null
+        // Apps may start again while something is put together. It goes on if it is still there.
+        if (!again || raw.isEmpty() || before(shown().length) != shown()) clear()
+        else shown().length.let { n -> if (info.initialSelEnd >= n) connection()?.setComposingRegion(info.initialSelEnd - n, info.initialSelEnd) else clear() }
+        if (!again) said = ""
         if (!again) synchronized(refused) { refused.clear() }
         val type = info.inputType; val kind = type and InputType.TYPE_MASK_VARIATION
         val text = type and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT
@@ -35,6 +47,79 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
         wordy = text && kind !in listOf(
             InputType.TYPE_TEXT_VARIATION_PASSWORD, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD, InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
             InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS, InputType.TYPE_TEXT_VARIATION_URI)
+    }
+
+    // ---- Korean, Japanese and Chinese: text that is still being put together ----
+
+    private fun clear() { raw = ""; mark = -1; found = null; sound.clear(); wrote.clear() }
+    private fun shown(): String = when (lang.way) {
+        Way.HANGUL -> Hangul.join(raw)
+        Way.KANA, Way.ROMAJI -> ways().getOrNull(mark)?.let { it.text + raw.drop(it.used) } ?: Kana.show(raw)
+        else -> raw
+    }
+    private fun show() { connection()?.setComposingText(shown(), 1) }
+    /** Keeps what is there as it is. */
+    fun settle(): Boolean {
+        if (raw.isEmpty()) return false
+        ways().getOrNull(mark)?.let { keep(raw.take(it.used), it.text); said = it.text }
+        clear(); connection()?.finishComposingText(); return true
+    }
+    /** The app or a tap moved the cursor, or took the text away. */
+    fun moved(start: Int, end: Int, from: Int, to: Int) {
+        if (raw.isEmpty()) return
+        if (from >= 0 && to >= 0) { if (start != end || end != to) settle() } else shown().let { if (before(it.length) != it) clear() }
+    }
+    private fun keep(sound: String, text: String) { if (!private && sound.length in 1..24) learned.saw("~$sound", text, true) }
+    /** The ways to write [raw], or what may come next when there is nothing to write. */
+    fun ways(raw: String = this.raw): List<Cand> {
+        found?.let { if (it.first == raw) return it.second }
+        return look(raw, said, engine, learned, lang)
+    }
+    private fun look(raw: String, said: String, engine: Engine?, learned: Learned, lang: Lang): List<Cand> = if (raw.isEmpty()) (if (said.isEmpty()) Suggest.first(lang) else learned.after(said).take(8)).map { Cand(it, 0) }
+        else (learned.after("~$raw").take(3).map { Cand(it, raw.length) } + (engine?.find(raw) ?: emptyList())).distinctBy { it.text }
+    fun forget() { said = ""; found = null }
+    fun ready() = found?.takeIf { it.first == raw }?.second
+    /** The same as [ways], to work out on another thread. */
+    fun asking(): () -> List<Cand> { val r = raw; val s = said; val e = engine; val l = learned; val g = lang; return { look(r, s, e, l, g) } }
+    /** The way that the next space takes, or has taken. */
+    val at get() = if (raw.isEmpty()) -1 else if (lang.way == Way.PINYIN) 0 else mark
+    fun remember(raw: String, all: List<Cand>) { found = raw to all }
+    /** Puts in one of [ways]. What it does not stand for stays. */
+    fun take(c: Cand) {
+        val i = connection() ?: return
+        mark = -1
+        if (raw.isEmpty()) { i.commitText(c.text, 1); if (!private && said.isNotEmpty()) learned.saw(said, c.text, true); said = c.text; found = null; return }
+        val part = raw.take(c.used)
+        keep(part, c.text); if (!private && said.isNotEmpty()) learned.saw(said, c.text, true)
+        sound.append(part); wrote.append(c.text); said = c.text
+        i.beginBatchEdit(); i.commitText(c.text, 1); raw = raw.drop(c.used).trimStart('\''); found = null
+        if (raw.isEmpty()) { if (sound.length > part.length) keep(sound.toString(), wrote.toString()); clear() } else show()
+        i.endBatchEdit()
+    }
+    private fun takeAll() { ways().firstOrNull { it.used == raw.length }?.let { take(it) } ?: settle() }
+    private fun sounds(s: String) {
+        val c = connection() ?: return
+        undo = null; autoSpace = false; spaceAt = 0
+        if (mark >= 0) settle()
+        if (raw.length > 40) takeAll()
+        val one = s.singleOrNull()
+        when {
+            s == "゛" -> if (raw.isNotEmpty()) raw = Kana.mark(raw) else return
+            one == null -> { takeAll(); c.commitText(s, 1); return }
+            lang.way == Way.PINYIN -> if (one in 'a'..'z' || (one == '\'' && raw.isNotEmpty())) raw += one else { if (raw.isNotEmpty()) takeAll(); said = ""; c.commitText(s, 1); return }
+            lang.way == Way.ROMAJI && (one in 'a'..'z' || raw.isNotEmpty()) -> raw = Kana.add(raw, one)
+            Kana.letter(one) || raw.isNotEmpty() -> raw += one
+            else -> { said = ""; c.commitText(s, 1); return }
+        }
+        show()
+    }
+    private fun hangul(s: String) {
+        val c = connection() ?: return
+        undo = null; autoSpace = false; spaceAt = 0; drawn = null
+        val all = raw + s; val b = Hangul.blocks(all)
+        c.beginBatchEdit()
+        if (b.size > 1) c.commitText(b.dropLast(1).joinToString("") { it.second }, 1)
+        raw = all.substring(b.last().first); show(); c.endBatchEdit()
     }
 
     private fun part(c: Char) = c.isLetterOrDigit() || c == '\'' || c == '’' || Character.getType(c) == Character.NON_SPACING_MARK.toInt()
@@ -59,6 +144,7 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
 
     /** Puts in a word that was drawn, with a space before it when needed. The other guesses go in the bar. */
     fun draw(guesses: List<String>, shift: Shift) {
+        settle()
         val c = connection() ?: return
         val all = guesses.map { w -> curl(if (shift == Shift.LOCK) lang.up(w) else if (shift == Shift.ON) lang.title(w) else w) }
         val b = before(1); val gap = if (b.isNotEmpty() && !b[0].isWhitespace() && b[0] !in "([{“‘\"'’/@#-") " " else ""
@@ -73,7 +159,7 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
     fun atEnd() = connection()?.getTextAfterCursor(1, 0)?.let { it.isEmpty() || it[0] == '\n' } ?: false
     /** Space while [rest] is shown in grey after [typed]: takes the whole word. */
     fun accept(typed: String, rest: String): Boolean {
-        val s = spot() ?: return false
+        settle(); val s = spot() ?: return false
         if (s.typed != typed) return false
         val end = curl(rest) + " "
         connection()?.commitText(end, 1)
@@ -82,7 +168,7 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
     }
     fun remember(s: Spot, bar: List<Suggestion>) { ready = Triple(s.previous, s.typed, bar) }
 
-    fun capital(): Boolean = settings.on(Settings.CAPS) && info.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
+    fun capital(): Boolean = lang.way == Way.WORDS && settings.on(Settings.CAPS) && info.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
         (connection()?.getCursorCapsMode(info.inputType) ?: 0) != 0
 
     private fun curl(s: String) = if (settings.on(Settings.SMART) && free) s.replace('\'', '’') else s
@@ -110,7 +196,9 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
     }
 
     fun text(s: String) {
-        undo = null
+        if (lang.converts) return sounds(s)
+        if (lang.way == Way.HANGUL && s.length == 1 && Hangul.part(s[0])) return hangul(s)
+        settle(); undo = null
         val c = connection() ?: return
         var out = s
         val ends = s.length == 1 && s[0] in ".,!?;:)…،؟؛\""
@@ -127,6 +215,14 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
     }
 
     fun space() {
+        if (lang.converts) {
+            undo = null
+            if (raw.isEmpty()) { said = ""; connection()?.commitText(if (lang.japanese) "　" else " ", 1) }
+            else if (lang.way == Way.PINYIN) ways().firstOrNull()?.let { take(it) } ?: settle()
+            else { val all = ways(); if (all.isEmpty()) settle() else { remember(raw, all); mark = (mark + 1) % all.size; show() } }
+            return
+        }
+        settle()
         val now = SystemClock.uptimeMillis(); val quick = now - spaceAt < 900; spaceAt = now
         val c = connection() ?: return
         autoSpace = false
@@ -141,6 +237,7 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
     }
 
     fun pick(s: Suggestion) {
+        settle()
         val spot = spot() ?: return
         val out = if (s.slot == Slot.TYPED) s.text else curl(s.text)
         connection()?.apply { beginBatchEdit(); if (spot.typed.isNotEmpty()) deleteSurroundingText(spot.typed.length, 0); commitText("$out ", 1); endBatchEdit() }
@@ -148,11 +245,17 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
         learn(spot.previous, out); autoSpace = true; undo = null; spaceAt = 0
     }
 
-    fun emoji(s: String) { undo = null; autoSpace = false; connection()?.commitText(s, 1) }
+    fun emoji(s: String) { settle(); undo = null; autoSpace = false; connection()?.commitText(s, 1) }
 
     fun delete(step: Int) {
         val c = connection() ?: return
         autoSpace = false; spaceAt = 0
+        if (raw.isNotEmpty()) {
+            if (mark >= 0) mark = -1 else { raw = if (lang.way == Way.ROMAJI) Kana.drop(raw) else raw.dropLast(1); found = null }
+            if (raw.isEmpty()) { clear(); c.commitText("", 1) } else show()
+            return
+        }
+        if (lang.converts) said = ""
         if (info.inputType == InputType.TYPE_NULL) return press(KeyEvent.KEYCODE_DEL)
         val u = undo; undo = null
         if (step == 0 && u != null && before(u.second.length) == u.second) {
@@ -188,8 +291,11 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
         }
     }
     fun enter() {
+        val open = raw.isNotEmpty(); settle()
+        if (open && lang.converts) return // The first tap only says that the text is right.
+        said = ""
         undo = null; autoSpace = false; spaceAt = 0
-        close("")
+        if (!lang.converts) close("")
         undo = null
         val c = connection() ?: return
         if (enterKind() != Enter.RETURN) c.performEditorAction(info.imeOptions and EditorInfo.IME_MASK_ACTION)

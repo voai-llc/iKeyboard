@@ -42,10 +42,10 @@ class BoardTest {
         override fun space() { typist.space(); after() }
         override fun enter() { typist.enter(); after() }
         override fun delete(step: Int) { typist.delete(step); after() }
-        override fun suggestion(index: Int) { typist.pick(view.bar[index]); after() }
+        override fun suggestion(index: Int) { if (typist.lang.converts) typist.take(typist.ways()[index]) else typist.pick(view.bar[index]); after() }
         override fun cursor(dx: Int, dy: Int) { edit.setSelection((edit.selectionStart + dx).coerceIn(0, edit.length())) }
         override fun emoji(s: String) { typist.emoji(s); after() }
-        override fun language(lang: Lang) { typist.lang = lang; typist.words = words(lang); view.setup(lang, view.field, view.globe, view.enter, view.hand); after() }
+        override fun language(lang: Lang) { speak(lang); view.setup(lang, view.field, view.globe, view.enter, view.hand); after() }
         override fun hand(side: Int) { view.setup(view.lang, view.field, view.globe, view.enter, side); after() }
         override fun mic() {}
         override fun hide() { hidden++ }
@@ -62,12 +62,15 @@ class BoardTest {
         override fun dropClip(c: Clip?) { if (c == null) clipList.removeAll { !it.pinned } else clipList.remove(c) }
         override fun resized() { if (::view.isInitialized) layout() }
     }
-    private fun after() { view.autoShift(typist.capital()); view.bar = typist.spot()?.let { s -> typist.suggest(s).also { typist.remember(s, it) } } ?: emptyList() }
+    private fun speak(l: Lang) { typist.settle(); typist.forget(); typist.lang = l; if (l.converts) typist.engine = engine(l) else typist.words = words(l) }
+    private fun after() { if (typist.lang.converts) { view.autoShift(false); view.bar = emptyList(); view.offerWays(typist.ways().also { typist.remember(typist.raw, it) }.map { it.text }, typist.at, typist.raw.isNotEmpty()); return }; view.autoShift(typist.capital()); view.bar = typist.spot()?.let { s -> typist.suggest(s).also { typist.remember(s, it) } } ?: emptyList() }
 
     companion object {
         private val assets = File("src/main/assets")
         val en by lazy { Words(File(assets, "en.txt").inputStream(), Lang.EN) }
         private val lists = HashMap<Lang, Words>()
+        private val ja by lazy { Japanese(File(assets, "ja.bin").readBytes()) }; private val zh by lazy { Chinese(File(assets, "zh.bin").readBytes()) }; private val zt by lazy { Chinese(File(assets, "zh-hant.bin").readBytes()) }
+        fun engine(l: Lang): Engine = if (l.japanese) ja else if (l == Lang.ZT) zt else zh
         fun words(l: Lang) = if (l == Lang.EN) en else lists.getOrPut(l) { Words(File(assets, "${l.code}.txt").inputStream(), l) }
     }
 
@@ -186,14 +189,14 @@ class BoardTest {
         Suggest.bar(words(l), learned, l, "", w, false, true, emptySet()).firstOrNull { it.slot == Slot.FIX }?.text ?: w
     @Test fun `every language types all its letters`() {
         for (l in Lang.entries) {
-            view.langs = listOf(Lang.EN, l).distinct(); field(InputType.TYPE_CLASS_TEXT); typist.lang = l; typist.words = words(l)
+            view.langs = listOf(Lang.EN, l).distinct(); field(InputType.TYPE_CLASS_TEXT); speak(l)
             view.setup(l, Field.TEXT, true, Enter.RETURN, 0); view.unlockShift(); layout()
             val all = l.rows.joinToString("").filter { it.isLetter() }
-            for (c in all) { view.unlockShift(); tap(c.toString()) }
-            assertEquals(l.name, all, got)
+            if (!l.converts) { for (c in all) { view.unlockShift(); tap(c.toString()) }; assertEquals(l.name, if (l.way == Way.HANGUL) Hangul.join(all) else all, got) }
             val keys = view.board.keys; val right = 393f - view.board.m.side
             for (k in keys.filter { !it.strip }) { assertTrue("$l ${k.text} too narrow: ${k.w}", k.w > 22); assertTrue("$l ${k.text} outside", k.x >= 0 && k.x + k.w <= right + .5f) }
             for (row in 0..3) keys.filter { it.row == row && !it.strip }.sortedBy { it.x }.zipWithNext { a, b -> assertTrue("$l ${a.text} ${b.text} overlap", a.x + a.w < b.x) }
+            if (l.converts) { after(); shot("lang-${l.code}"); continue }
             val w = words(l); for (i in 1 until w.size) assertTrue("$l not sorted at ${w.key(i)}", w.key(i - 1) < w.key(i))
             view.bar = typist.suggest(Typist.Spot("", "", false)); shot("lang-${l.code}")
         }
@@ -207,7 +210,7 @@ class BoardTest {
         for ((l, half) in listOf(Lang.ID to "seka", Lang.MS to "mala", Lang.TL to "sala", Lang.ES to "grac", Lang.PT to "obri", Lang.FR to "bonj", Lang.DE to "dank", Lang.IT to "graz", Lang.NL to "bed", Lang.PL to "dzie", Lang.TR to "teşe", Lang.RU to "спас"))
             println("$l $half: " + Suggest.bar(words(l), Learned(File.createTempFile("learned", ".txt"), l), l, "", half, false, true, emptySet()).map { it.text })
         assertTrue(Layouts.more("s", Field.TEXT, Lang.PL).let { it[1] == "ś" }); assertEquals("ó", Layouts.more("o", Field.TEXT, Lang.PL).let { it[it.size - 2] })
-        for (l in Lang.entries) for (c in l.near) assertTrue("$l cannot type $c", l.rows.any { c in it } || l.rows.joinToString("").any { Layouts.more(it.toString(), Field.TEXT, l).contains(c.toString()) })
+        for (l in Lang.entries.filter { it.way == Way.WORDS }) for (c in l.near) assertTrue("$l cannot type $c", l.rows.any { c in it } || l.rows.joinToString("").any { Layouts.more(it.toString(), Field.TEXT, l).contains(c.toString()) })
     }
     @Test fun `indonesian by globe, menu and drawing`() {
         view.langs = listOf(Lang.EN, Lang.ID, Lang.AR)
@@ -222,6 +225,67 @@ class BoardTest {
             val line = w.map { c -> keys.first { it.text[0] == c }.let { floatArrayOf(it.cx + 2, it.cy - 2) } }
             val g = Swipe.guess(words(l), line, keys.associate { it.text[0] to floatArrayOf(it.cx, it.cy) }, keys[1].cx - keys[0].cx, 4); assertTrue("$l $w $g", w in g.take(2).map { l.down(it) })
         }
+    }
+    /** Gradle's own output cannot show these letters on every computer. */
+    private fun say(s: String) { File("../build/cjk-test.txt").appendText(s + "\n") }
+    private fun use(l: Lang) { view.langs = listOf(Lang.EN, l); edit.setText(""); speak(l); view.setup(l, Field.TEXT, true, Enter.SEND, 0); view.unlockShift(); layout(); after() }
+    private fun flick(kana: String) = kana.forEach { c ->
+        val k = view.board.keys.first { it.kind == Kind.KANA && c in it.text }; val i = k.text.indexOf(c); val s = Triple(0, k.cx, k.cy); val to = Triple(0, k.cx + listOf(0, -30, 0, 30, 0)[i], k.cy + listOf(0, 0, -30, 0, 30)[i])
+        send(MotionEvent.ACTION_DOWN, s); if (i > 0) send(MotionEvent.ACTION_MOVE, to); send(MotionEvent.ACTION_UP, to); pause(100)
+    }
+    private fun choose(w: String) { val i = view.picks.items.indexOf(w); assertTrue("$w not in ${view.picks.items.take(20)}", i >= 0); typist.take(typist.ways()[i]); after() }
+    @Test fun `korean blocks`() {
+        for (w in "안녕하세요 닭 닭이 값이 없었다 괜찮아요 읽다 의원 꿰뚫다 쌓이다 ㅋㅋㅋ ㅠㅠ 뷁 왜 앉아".split(' ')) assertEquals(w, Hangul.join(Hangul.split(w)))
+        use(Lang.KO); type("ㄷㅏㄹㄱ"); assertEquals("닭", got); type("ㅣ"); assertEquals("달기", got)
+        tap("DELETE"); assertEquals("달ㄱ", got); tap("DELETE"); assertEquals("달", got); tap("DELETE"); assertEquals("", got)
+        type("ㅇㅏㄴㄴㅕㅇ"); shot("korean"); say("안녕: " + view.bar.map { it.text }); assertTrue(view.bar.any { it.text == "안녕하세요" })
+        view.bar.indexOfFirst { it.text == "안녕하세요" }.let { typist.pick(view.bar[it]); after() }; assertEquals("안녕하세요 ", got)
+        tap("SHIFT"); assertTrue(view.shift != Shift.OFF); tap("ㅈ"); pause(400); type("ㅣㄴ"); assertEquals("안녕하세요 찐", got); tap("SPACE"); type("ㅇ"); tap("123"); tap("."); assertEquals("안녕하세요 찐 ㅇ.", got)
+        // Moving the cursor ends the block.
+        edit.setText(""); typist.start(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT }); view.setup(Lang.KO, Field.TEXT, true, Enter.RETURN, 0); type("ㄱㅏ"); edit.setSelection(0); typist.moved(0, 0, 0, 1); type("ㄴㅏ"); assertEquals("나가", got)
+    }
+    @Test fun `romaji`() {
+        fun r(s: String) = Kana.reading(s.fold("") { a, c -> Kana.add(a, c) })
+        for ((a, b) in listOf("konnichiha" to "こんにちは", "konnnichiha" to "こんにちは", "gakkou" to "がっこう", "kyouhaiitenkidesune" to "きょうはいいてんきですね", "hon" to "ほん", "honn" to "ほん", "kin'en" to "きんえん", "matcha" to "まっちゃ", "sennsei" to "せんせい", "shinbun" to "しんぶん", "jya" to "じゃ", "xtu" to "っ", "tanoshii" to "たのしい", "onna" to "おんな", "annyui" to "あんにゅい", "dhisuko" to "でぃすこ", "sa-" to "さ-", "konbanha" to "こんばんは", "kannna" to "かんな"))
+            assertEquals(a, b, r(a))
+    }
+    @Test fun `japanese conversion`() {
+        val good = listOf("きょうはいいてんきですね" to "今日はいい天気ですね", "わたしはがくせいです" to "私は学生です", "にほんごをべんきょうしています" to "日本語を勉強しています", "ありがとうございます" to "ありがとうございます", "あしたがっこうにいきます" to "明日学校に行きます", "でんしゃがおくれています" to "電車が遅れています",
+            "なにをたべますか" to "何を食べますか", "とうきょうえきであいましょう" to "東京駅で会いましょう", "おつかれさまです" to "お疲れ様です", "しんぶんをよむ" to "新聞を読む", "よろしくおねがいします" to "よろしくお願いします", "けいたいでんわ" to "携帯電話", "かいしゃにいく" to "会社に行く", "こんばんは" to "こんばんは", "にほん" to "日本", "すまーとふぉん" to "スマートフォン", "いまなんじですか" to "今何時ですか", "あついのでみずをのみたい" to "暑いので水を飲みたい")
+        var ms = 0.0; val miss = good.mapNotNull { (a, b) -> val t = System.nanoTime(); val f = engine(Lang.JA).find(a).map { it.text }; ms = maxOf(ms, (System.nanoTime() - t) / 1e6); if (f[0] == b) null else "$a: ${f.take(6)}${if (b in f) "" else " MISSING $b"}" }
+        say("japanese: ${good.size - miss.size} of ${good.size}, slowest $ms ms; $miss"); assertTrue(miss.size <= 4 && miss.none { "MISSING" in it })
+        say("ありg: " + engine(Lang.JR).find("ありg").take(8).map { it.text }); assertTrue(engine(Lang.JR).find("ありg").take(8).any { it.text == "ありがとう" })
+
+        use(Lang.JA); shot("kana"); flick("きよ"); tap("MARK"); flick("うは"); assertEquals("きょうは", got); tap("DELETE"); flick("は"); shot("kana-typed")
+        tap("SPACE"); assertEquals("今日は", got); val second = view.picks.items[1]; tap("SPACE"); assertEquals(second, got); tap("DELETE"); assertEquals("きょうは", got); tap("SPACE"); tap("RETURN"); assertEquals("今日は", got)
+        flick("か"); tap("MARK"); assertEquals("今日はが", got); tap("MARK"); assertEquals("今日はか", got); tap("RIGHT"); assertEquals("今日はか", got)
+        edit.setText(""); use(Lang.JR); type("nihongo"); assertEquals("にほんご", got); shot("romaji"); choose("日本語"); assertEquals("日本語", got); type("de"); tap("RETURN"); assertEquals("日本語で", got)
+        tap("SPACE"); assertEquals("日本語で　", got)
+        // Part of what was typed, and the rest goes on.
+        use(Lang.JR); type("kyouhaame"); choose("今日"); assertEquals("今日はあめ", got); assertEquals("はあめ", typist.raw)
+    }
+    private fun find(l: Lang, s: String) = engine(l).find(s).map { it.text }
+    @Test fun `pinyin conversion`() {
+        val good = listOf("nihao" to "你好", "xiexie" to "谢谢", "woaini" to "我爱你", "jintiantianqihenhao" to "今天天气很好", "womenqunachifan" to "我们去哪吃饭", "zhongguo" to "中国", "xian" to "先", "xi'an" to "西安", "beijing" to "北京", "nh" to "你好", "zg" to "中国", "niha" to "你好", "mingtianjian" to "明天见", "wozaihuijialushang" to "我在回家路上", "shouji" to "手机", "weixin" to "微信", "nvhai" to "女孩", "shengrikuaile" to "生日快乐", "xm" to "项目")
+        var ms = 0.0; val miss = good.mapNotNull { (a, b) -> val t = System.nanoTime(); val f = find(Lang.ZH, a); ms = maxOf(ms, (System.nanoTime() - t) / 1e6); if (f[0] == b) null else "$a: ${f.take(6)}${if (b in f) "" else " MISSING $b"}" }
+        say("pinyin: ${good.size - miss.size} of ${good.size}, slowest $ms ms; $miss"); assertTrue(miss.size <= 5)
+        for ((a, b) in listOf("toufa" to "頭髮", "faxian" to "發現", "xiexie" to "謝謝", "women" to "我們", "ganbei" to "乾杯", "houlai" to "後來", "taiwan" to "臺灣")) { say("$a ${find(Lang.ZT, a).take(4)}"); assertTrue("$a ${find(Lang.ZT, a).take(8)}", b in find(Lang.ZT, a).take(4)) }
+        assertTrue(listOf("發", "髮").all { it in find(Lang.ZT, "fa") }); assertTrue(find(Lang.ZT, "hou").let { "後" in it && "后" in it })
+
+        use(Lang.ZH); type("nihao"); assertEquals("nihao", got); shot("pinyin"); tap("SPACE"); assertEquals("你好", got); shot("pinyin-next")
+        type("shi"); val k = Triple(0, 380f, 20f); send(MotionEvent.ACTION_DOWN, k); send(MotionEvent.ACTION_UP, k); assertEquals(Layer.PICKS, view.layer); shot("pinyin-page")
+        send(MotionEvent.ACTION_DOWN, Triple(0, 30f, view.board.m.bar + 20)); send(MotionEvent.ACTION_UP, Triple(0, 30f, view.board.m.bar + 20)); pause(50); assertEquals(Layer.LETTERS, view.layer); assertEquals(3, got.length); assertFalse(view.composing)
+        edit.setText(""); use(Lang.ZH); type("wo"); tap("123"); tap("，"); assertEquals("我，", got); tap("拼音"); type("ni"); tap("RETURN"); assertEquals("我，ni", got)
+        // A phrase put together from parts is known the next time.
+        use(Lang.ZH); type("mazan"); choose("马"); choose("赞"); assertEquals("马赞", got); type("mazan"); assertEquals("马赞", view.picks.items[0])
+        // An app that starts the keyboard again in the middle of a word.
+        use(Lang.ZH); type("ni"); edit.text.let { android.view.inputmethod.BaseInputConnection.removeComposingSpans(it) }
+        typist.start(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT; initialSelStart = 2; initialSelEnd = 2 }, true); type("hao"); assertEquals("nihao", got); tap("SPACE"); assertEquals("你好", got)
+        // Choosing by touch, sliding the line, and emoji search in Latin letters.
+        use(Lang.ZH); type("ta"); shot("pinyin-ta"); val was = view.picks.items[0]; send(MotionEvent.ACTION_DOWN, Triple(0, 20f, 20f)); send(MotionEvent.ACTION_UP, Triple(0, 20f, 20f)); assertEquals(was, got)
+        type("shi"); shot("pinyin-slid"); send(MotionEvent.ACTION_DOWN, Triple(0, 300f, 20f)); for (x in 290 downTo 60 step 10) send(MotionEvent.ACTION_MOVE, Triple(0, x.toFloat(), 20f)); send(MotionEvent.ACTION_UP, Triple(0, 60f, 20f)); shot("pinyin-slid"); assertEquals("shi", typist.raw)
+        use(Lang.JA); tap("EMOJI"); send(MotionEvent.ACTION_DOWN, Triple(0, 200f, 25f)); send(MotionEvent.ACTION_UP, Triple(0, 200f, 25f)); type("pizza"); assertEquals("pizza", view.query); assertEquals("", got)
+        settings.set(Settings.PREDICT, false); view.dress(settings, true); use(Lang.ZT); type("xiexie"); shot("pinyin-dark"); tap("SPACE"); assertEquals("謝謝", got)
     }
     @Test fun `the close button`() {
         tap("HIDE"); assertEquals(1, hidden); assertEquals("", got); val x = find("MIC").cx - find("HIDE").cx; assertTrue("$x", x in 48f..62f)
@@ -294,6 +358,7 @@ class BoardTest {
     private fun androidLuminance(c: Int) = android.graphics.Color.luminance(c).toDouble()
     @Test fun `languages are kept, and the phone's own is there at first`() {
         assertEquals(listOf(Lang.ID, Lang.TL, Lang.AR), Lang.of(listOf("in", "fil", "xx", "ar", "id")))
+        assertEquals(listOf(Lang.KO, Lang.JA, Lang.ZT, Lang.ZH), Lang.of(listOf("ko", "ja", "zh-Hant-TW", "zh-HK", "zh-Hans-CN")))
         assertEquals(listOf(Lang.EN), settings.langs); settings.langs = listOf(Lang.EN, Lang.ID); settings.lang = Lang.ID; assertEquals(Lang.ID, settings.lang)
         settings.langs = listOf(Lang.EN); assertEquals(Lang.EN, settings.lang)
         // Someone who had 1.5 keeps Arabic.
@@ -340,7 +405,7 @@ class BoardTest {
         s.onStartInputView(chat, false); assertEquals("a link", board.offer?.text); assertTrue(board.canPaste); s.onStartInputView(chat, true); assertEquals("a link", board.offer?.text)
         s.text("a"); assertNull(board.offer); s.onStartInputView(chat, false); s.paste(board.offer!!); assertNull(board.offer); s.onStartInputView(chat, false); assertNull(board.offer)
         s.onComputeInsets(android.inputmethodservice.InputMethodService.Insets())
-        s.click(Click.KEY); s.language(Lang.AR); s.language(Lang.ID); s.text("x"); s.hand(1); s.text("a"); s.delete(0); s.enter(); s.cursor(2, 1); s.mic(); s.selectAll(); s.hide()
+        s.click(Click.KEY); for (l in Lang.entries) { s.language(l); s.text(l.rows[0].take(1)); pause(900); s.space(); s.delete(0); s.cursor(1, 0) }; s.language(Lang.AR); s.language(Lang.ID); s.text("x"); s.hand(1); s.text("a"); s.delete(0); s.enter(); s.cursor(2, 1); s.mic(); s.selectAll(); s.hide()
         pause(500); s.onFinishInputView(true); s.onDestroy()
     }
     /** Real glass, rendered the way a phone's graphics chip would. */
@@ -362,6 +427,9 @@ class BoardTest {
         send(MotionEvent.ACTION_DOWN, at("h")); snap("glass-press"); send(MotionEvent.ACTION_CANCEL, at("h"))
         send(MotionEvent.ACTION_DOWN, at("e")); pause(500); snap("glass-hold"); send(MotionEvent.ACTION_CANCEL, at("e"))
         send(MotionEvent.ACTION_DOWN, at("GLOBE")); pause(500); snap("glass-menu"); send(MotionEvent.ACTION_CANCEL, at("SPACE"))
+        for (l in listOf(Lang.KO, Lang.JA, Lang.JR, Lang.ZT)) { use(l)
+            when (l) { Lang.KO -> type("ㅇㅏㄴㄴㅕㅇ"); Lang.JA -> flick("にほん"); Lang.JR -> type("sakura"); else -> type("xiexie") }; snap("glass-${l.code}"); typist.settle() }
+        speak(Lang.EN); edit.setText(""); view.offerWays(emptyList(), -1, false); view.setup(Lang.EN, Field.TEXT, true, Enter.RETURN, 0); view.unlockShift(); view.bar = listOf(Suggestion("teh", Slot.TYPED), Suggestion("the", Slot.FIX), Suggestion("tech", Slot.PLAIN))
         view.look = Look(true); snap("glass-dark"); view.look = Look(false)
         // The same layout and size as the picture in Apple's guide, to lay over it.
         view.low = false; val b0 = view.bar; view.bar = emptyList(); view.setup(Lang.EN, Field.TEXT, false, Enter.RETURN, 0); view.unlockShift(); pause(300); snap("glass-apple"); view.look = Look(true); snap("glass-apple-dark"); view.look = Look(false)
