@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Handler
@@ -399,11 +400,19 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         for (i in 0 until n) {
             val right = if (n == 1) k.cx < m.width / 2 else i == 1
             val x = k.cx + (if (right) .19f else -.19f) * k.w
-            label(c, thaiLabel(k.text[k.text.lastIndex - i]), x, k.cy - 5.5f * s, 12 * s, ink)
-            label(c, thaiLabel(k.text[i]), x, k.cy + 13 * s, 17 * s, ink)
+            thaiLabel(c, k.text[k.text.lastIndex - i], x, k.cy - 9 * s, 12 * s, ink)
+            thaiLabel(c, k.text[i], x, k.cy + 8 * s, 17 * s, ink)
         }
     }
-    private fun thaiLabel(ch: Char) = if (ch.category == CharCategory.NON_SPACING_MARK) "◌$ch" else ch.toString()
+    private val markBounds = Rect()
+    private fun thaiLabel(c: Canvas, ch: Char, x: Float, y: Float, size: Float, color: Int) {
+        val t = ch.toString()
+        if (ch.category != CharCategory.NON_SPACING_MARK) return label(c, t, x, y + .3f * size, size, color)
+        // A standalone mark has zero advance and sits above or below a missing consonant.
+        text.textAlign = Paint.Align.LEFT; text.color = color; text.textSize = size * 1.2f
+        text.getTextBounds(t, 0, 1, markBounds)
+        c.drawText(t, x - markBounds.exactCenterX(), y - markBounds.exactCenterY(), text)
+    }
 
     private fun enterIcon(c: Canvas, k: Key, color: Int) = when (enter) {
         Enter.RETURN -> icons.enter(c, k.cx, k.cy, color)
@@ -436,7 +445,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         val ch = t[0]
         val arabic = ch in '\u0600'..'\u06ff'
         when {
-            ch in 'ก'..'๎' -> label(c, thaiLabel(ch), x, y + 6f * s, 20 * s, color)
+            ch in 'ก'..'๎' -> thaiLabel(c, ch, x, y, 20 * s, color)
             arabic && ch.isLetter() -> label(c, t, x, y + 5.5f * s, 23 * s, color)
             ch.isLowerCase() -> label(c, t, x, y + 6.4f * s, 24 * s, color)
             ch.isLetter() -> label(c, t, x, y + 6.2f * s, 21.6f * s, color)
