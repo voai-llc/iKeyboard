@@ -41,7 +41,7 @@ class Dictation(private val context: Context, private val connection: () -> Inpu
         space = connection()?.getTextBeforeCursor(1, 0)?.lastOrNull()?.let { !it.isWhitespace() } ?: false
         r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (lang == Lang.AR) "ar" else "en-US").putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang.speech).putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
         changed(true, null)
     }
     private var space = false

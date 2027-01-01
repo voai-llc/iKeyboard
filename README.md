@@ -3,7 +3,7 @@
 <p align="center">iOS keyboard for Android</p>
 <p align="center"><a href="https://github.com/voai-llc/iKeyboard/releases/latest"><b>Download the app</b></a></p>
 
-It looks and behaves like the iPhone's keyboard in iOS 27, in English, Arabic and emoji. Android 11 or newer.
+It looks and behaves like the iPhone's keyboard in iOS 27. Android 11 or newer.
 The app has no internet permission, so it can't send your typing anywhere.
 
 To install it, download the APK on your phone and open it. Android asks you to allow installs from your browser the first time.
@@ -20,6 +20,17 @@ Then open iKeyboard and follow the three steps.
 | Emoji | Clipboard | Arabic |
 |---|---|---|
 | ![Emoji page](docs/emoji.png) | ![Clipboard history](docs/clipboard.png) | ![Arabic letters](docs/arabic.png) |
+
+## Languages
+
+English, Arabic, Indonesian, Malay, Filipino, Spanish, Portuguese, French, German, Italian, Dutch, Polish, Turkish and Russian.
+
+![The Indonesian, Spanish, French, German, Turkish and Russian keyboards](docs/languages.png)
+
+Turn them on in the app under Languages. Your phone's own language is on from the start. Tap the globe for the next one, or hold it to choose.
+Each has its own word list for suggestions and slide to type. Whole words are corrected in English only; the others get missing accents.
+
+To add a language, add a line to `Lang` in `Layouts.kt`, its first words in `Words.kt`, and its word list with `tools/make_data.py`.
 
 The pictures are drawn by the app's tests, not photographed on a phone.
 

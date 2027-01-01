@@ -2,7 +2,39 @@ package im.voai.twinkeys
 
 enum class Kind { CHAR, SHIFT, DELETE, LAYER, EMOJI, SPACE, RETURN, GLOBE, MIC }
 enum class Layer { LETTERS, NUMBERS, SYMBOLS, PAD, PAD_SYMBOLS, EMOJI, CLIPS }
-enum class Lang { EN, AR }
+private const val QWERTY = "qwertyuiop asdfghjkl zxcvbnm"
+/** [title] is shown in the globe menu, [mark] on the space bar. [near] letters come first when a key is held. [fixes]: whole words may be corrected, and not only accents. */
+enum class Lang(val code: String, val english: String, val title: String, val mark: String, val speech: String, rows: String, val near: String = "", val rtl: Boolean = false, val fixes: Boolean = false) {
+    EN("en", "English", "English", "EN", "en-US", QWERTY, fixes = true),
+    AR("ar", "Arabic", "العربية", "ع", "ar", "ضصثقفغعهخحج شسيبلاتنمكط ذءؤرىةوزظد", rtl = true),
+    ID("id", "Indonesian", "Bahasa Indonesia", "ID", "id-ID", QWERTY, "é"),
+    MS("ms", "Malay", "Bahasa Melayu", "MS", "ms-MY", QWERTY, "é"),
+    TL("tl", "Filipino", "Filipino", "FIL", "fil-PH", QWERTY, "ñ"),
+    ES("es", "Spanish", "Español", "ES", "es-ES", "qwertyuiop asdfghjklñ zxcvbnm", "áéíóúü"),
+    PT("pt", "Portuguese", "Português", "PT", "pt-BR", QWERTY, "ãáâàéêíõóôúç"),
+    FR("fr", "French", "Français", "FR", "fr-FR", "azertyuiop qsdfghjklm wxcvbn'", "éèêëàâîïôœùûüçÿ"),
+    DE("de", "German", "Deutsch", "DE", "de-DE", "qwertzuiopü asdfghjklöä yxcvbnm", "ß"),
+    IT("it", "Italian", "Italiano", "IT", "it-IT", QWERTY, "àèéìòù"),
+    NL("nl", "Dutch", "Nederlands", "NL", "nl-NL", QWERTY, "ëéèïóöü"),
+    PL("pl", "Polish", "Polski", "PL", "pl-PL", QWERTY, "ąćęłńóśżź"),
+    TR("tr", "Turkish", "Türkçe", "TR", "tr-TR", "qwertyuıopğü asdfghjklşi zxcvbnmöç", "âîû"),
+    RU("ru", "Russian", "Русский", "RU", "ru-RU", "йцукенгшщзх фывапролджэ ячсмитьбю", "ёъ");
+
+    val rows = rows.split(' ')
+    private val locale = java.util.Locale.forLanguageTag(code)
+    // Turkish has its own pairs: i and İ, ı and I.
+    fun up(s: String) = s.uppercase(locale)
+    fun down(s: String) = s.lowercase(locale)
+    fun title(s: String) = s.replaceFirstChar { it.toString().uppercase(locale) }
+    /** How far row [r] is moved in, in keys. */
+    fun start(r: Int) = if (rtl) 0f else (columns - rows[r].length) / 2f
+    val columns get() = maxOf(10, rows.maxOf { it.length })
+
+    companion object {
+        /** The languages the phone itself is set to. Older Android calls Indonesian "in" and Filipino "fil". */
+        fun of(tags: List<String>) = tags.mapNotNull { t -> val c = when (t) { "in" -> "id"; "fil" -> "tl"; else -> t }; entries.firstOrNull { it.code == c } }.distinct()
+    }
+}
 enum class Field { TEXT, EMAIL, URL, NUMBER, DECIMAL, PHONE }
 
 /** A key, placed in points. [strip] keys are the bare icons under the keyboard. */
@@ -52,13 +84,9 @@ class Board(val keys: List<Key>, val m: Metrics) {
 }
 
 object Layouts {
-    private val en = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
-    val ar = listOf("ضصثقفغعهخحج", "شسيبلاتنمكط", "ذءؤرىةوزظد")
     private val numbers = listOf("1234567890", "-/:;()$&@\"")
     private val symbols = listOf("[]{}#%^*+=", "_\\|~<>€£¥•")
     private val numbersAr = listOf("١٢٣٤٥٦٧٨٩٠", "-/:؛()$&@\"")
-
-    fun rows(lang: Lang) = if (lang == Lang.AR) ar else en
 
     fun build(layer: Layer, lang: Lang, field: Field, globe: Boolean, m: Metrics): Board {
         val keys = ArrayList<Key>()
@@ -102,17 +130,18 @@ object Layouts {
                 p.forEachIndexed { i, c -> put(Kind.CHAR, c.toString(), 2, 1.5f + i * 1.4f, 1.4f, u) }
                 put(Kind.DELETE, "", 2, 8.7f, 1.3f, u)
             }
-            else -> if (lang == Lang.EN) {
-                line(en[0], 0, 0f, u); line(en[1], 1, .5f, u)
-                put(Kind.SHIFT, "", 2, 0f, 1.3f, u); line(en[2], 2, 1.5f, u); put(Kind.DELETE, "", 2, 8.7f, 1.3f, u)
+            else -> if (lang != Lang.AR) {
+                val v = unit(lang.columns); val side = lang.start(2); val wide = if (side >= 1.5f) side - .2f else side
+                line(lang.rows[0], 0, lang.start(0), v); line(lang.rows[1], 1, lang.start(1), v)
+                put(Kind.SHIFT, "", 2, 0f, wide, v); line(lang.rows[2], 2, side, v); put(Kind.DELETE, "", 2, lang.columns - wide, wide, v)
             } else {
                 val v = unit(11)
-                ar.forEachIndexed { i, r -> line(r, i, 0f, v) }
+                lang.rows.forEachIndexed { i, r -> line(r, i, 0f, v) }
                 put(Kind.DELETE, "", 2, 10f, 1f, v)
             }
         }
         val letters = layer == Layer.LETTERS
-        val modeName = if (!letters) (if (lang == Lang.AR) "أ ب ج" else "ABC") else if (lang == Lang.AR) "١٢٣" else "123"
+        val modeName = if (!letters) (if (lang == Lang.AR) "أ ب ج" else if (lang == Lang.RU) "АБВ" else "ABC") else if (lang == Lang.AR) "١٢٣" else "123"
         val mode = if (letters) Layer.NUMBERS else Layer.LETTERS
         if (globe) { put(Kind.LAYER, modeName, 3, 0f, 1.25f, u, mode); put(Kind.EMOJI, "", 3, 1.25f, 1.25f, u) }
         else put(Kind.LAYER, modeName, 3, 0f, 2.5f, u, mode)
@@ -130,21 +159,27 @@ object Layouts {
     private val held = mapOf(
         "q" to "", "e" to "ëéeèêěẽēėę", "r" to "rř", "t" to "tțťþ", "y" to "yÿŷý", "u" to "ūųůűũûüùúu", "i" to "įīıĩîïìíi", "o" to "õōøœôöòóo",
         "a" to "aàáâäǎæãåāăą", "s" to "sßśšş", "d" to "dďð", "g" to "gğġ", "h" to "hħ", "k" to "kķ", "l" to "ļľłl", "z" to "zžźż", "c" to "cçćčċ", "n" to "ńñňņn", "w" to "wŵ",
-        "0" to "°0", "-" to "-–—•", "/" to "/\\", "$" to "¢£$€¥₩₪", "&" to "&§", "\"" to "«»„“”\"", "." to "….", "?" to "¿?", "!" to "¡!", "'" to "`‘’'", "%" to "%‰", "=" to "≈≠=",
+        "0" to "°0", "-" to "-–—•", "/" to "/\\", "$" to "¢£$€¥₩₪₺₽", "е" to "её", "ь" to "ьъ", "&" to "&§", "\"" to "«»„“”\"", "." to "….", "?" to "¿?", "!" to "¡!", "'" to "`‘’'", "%" to "%‰", "=" to "≈≠=",
         "ا" to "اأإآٱ", "ى" to "ىئ", "ه" to "هة", "و" to "وؤ", "ي" to "يئى", "ل" to "ل", "،" to "،,", "؟" to "؟?", "؛" to "؛;",
     )
 
     /** What holding a key offers, including the key itself. */
-    fun more(key: String, field: Field): List<String> {
+    fun more(key: String, field: Field, lang: Lang = Lang.EN): List<String> {
         if (key == "." && (field == Field.EMAIL || field == Field.URL)) return listOf(".edu", ".org", ".net", ".com", ".")
         if (key == "." && field == Field.DECIMAL) return listOf(".", ",", "-")
         if (key == "0" && field == Field.PHONE) return listOf("0", "+")
         if (key == "0" && field == Field.NUMBER) return listOf("0", "-")
         if (field == Field.NUMBER || field == Field.DECIMAL || field == Field.PHONE) return emptyList()
         "١٢٣٤٥٦٧٨٩٠".indexOf(key).let { if (key.length == 1 && it >= 0) return listOf(key, "1234567890"[it].toString()) }
-        val low = key.lowercase()
-        val list = held[low]?.map { it.toString() } ?: return emptyList()
+        val low = lang.down(key)
+        var list = held[low]?.map { it.toString() } ?: return emptyList()
         if (list.size < 2) return emptyList()
-        return if (low != key) list.map { if (it == "ß") "ẞ" else it.uppercase() } else list
+        // The language's own letters go right beside the key's letter, on the side where the others are.
+        val own = list.filter { it != low && it in lang.near }
+        if (own.isNotEmpty()) {
+            val i = list.indexOf(low); val before = list.take(i) - own.toSet(); val after = list.drop(i + 1) - own.toSet()
+            list = if (i == list.size - 1) before + own.reversed() + low else before + low + own + after
+        }
+        return if (low != key) list.map { if (it == "ß") "ẞ" else lang.up(it) } else list
     }
 }

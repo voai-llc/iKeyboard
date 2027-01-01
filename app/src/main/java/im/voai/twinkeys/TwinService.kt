@@ -23,14 +23,20 @@ import java.util.concurrent.Executors
 class TwinService : InputMethodService(), Host {
     private lateinit var settings: Settings
     private lateinit var sounds: Sounds
-    private lateinit var learned: Learned
+    /** What was learned, one file for each language. English and Arabic share the first one: their letters cannot mix. */
+    private val learned = HashMap<String, Learned>()
+    private fun learnedFor(l: Lang): Learned {
+        val name = if (l == Lang.EN || l == Lang.AR) "learned.txt" else "learned-${l.code}.txt"
+        return learned.getOrPut(name) { Learned(File(filesDir, name), l) }
+    }
     private lateinit var typist: Typist
     private lateinit var dictation: Dictation
     private lateinit var clips: ClipStore
     private var view: BoardView? = null
     private val work = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
-    private val lists = HashMap<Lang, Words>()
+    /** The word lists used last. Each takes some memory, so only three are kept. */
+    private val lists = object : LinkedHashMap<Lang, Words>(8, .75f, true) { override fun removeEldestEntry(e: Map.Entry<Lang, Words>) = size > 3 }
     @Volatile private var turn = 0
     private var forgot = 0
     private var started = false
@@ -45,8 +51,8 @@ class TwinService : InputMethodService(), Host {
 
     override fun onCreate() {
         super.onCreate()
-        settings = Settings(this); sounds = Sounds(this, settings); learned = Learned(File(filesDir, "learned.txt"))
-        typist = Typist(settings, learned) { currentInputConnection }
+        settings = Settings(this); sounds = Sounds(this, settings)
+        typist = Typist(settings, learnedFor(Lang.EN)) { currentInputConnection }
         clips = ClipStore(this, settings).also { it.changed = { view?.clipsChanged(); if (started) { view?.offer = clips.fresh; canPaste() } } }
         dictation = Dictation(this, { currentInputConnection }) { on, message ->
             view?.listening = on
@@ -58,9 +64,9 @@ class TwinService : InputMethodService(), Host {
     }
 
     private fun loadWords(lang: Lang) {
-        typist.lang = lang; typist.words = lists[lang]
+        typist.lang = lang; typist.words = lists[lang]; typist.learned = learnedFor(lang)
         if (lists[lang] == null) work.execute {
-            val w = Words(assets.open(if (lang == Lang.AR) "ar.txt" else "en.txt"), lang)
+            val w = Words(assets.open("${lang.code}.txt"), lang)
             main.post { lists[lang] = w; if (typist.lang == lang) { typist.words = w; refresh() } }
         }
     }
@@ -99,12 +105,12 @@ class TwinService : InputMethodService(), Host {
         val v = view ?: return
         // Apps restart the keyboard whenever they change the text themselves, such as a chat after sending.
         // Keep the page, caps lock and any finger that is down.
-        if (restarting && started && v.field == fieldOf(info.inputType) && v.lang == settings.lang && v.hand == settings.hand && v.globe == settings.on(Settings.ARABIC)) {
+        if (restarting && started && v.field == fieldOf(info.inputType) && v.lang == settings.lang && v.hand == settings.hand && v.langs == settings.langs) {
             window.window?.insetsController?.hide(WindowInsets.Type.captionBar()); typist.start(info, true); v.enter = typist.enterKind(); val offer = v.offer; refresh(); v.offer = offer; cursorAt = info.initialSelStart; watchCursor(); return
         }
         started = true; capital = null
         dictation.stop(); sounds.refresh(); sounds.wake()
-        settings.store.getInt("forget", 0).let { if (it != forgot) { forgot = it; learned.forget() } }
+        settings.store.getInt("forget", 0).let { if (it != forgot) { forgot = it; learned.values.forEach { l -> l.forget() } } }
         val dark = when (settings.theme) { "light" -> false; "dark" -> true; else -> resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES }
         v.look = Look(dark); v.preview = settings.on(Settings.PREVIEW)
         val light = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
@@ -117,7 +123,8 @@ class TwinService : InputMethodService(), Host {
         v.low = settings.on(Settings.SHORT); clips.look()
         typist.start(info); loadWords(settings.lang)
         v.slide = settings.on(Settings.SLIDE) && typist.wordy
-        v.setup(settings.lang, fieldOf(info.inputType), settings.on(Settings.ARABIC), typist.enterKind(), settings.hand)
+        v.langs = settings.langs
+        v.setup(settings.lang, fieldOf(info.inputType), v.langs.size > 1, typist.enterKind(), settings.hand)
         val offer = clips.fresh
         v.unlockShift(); v.bar = emptyList(); refresh(); cursorAt = info.initialSelStart; watchCursor()
         v.offer = offer; canPaste() // Typing puts the suggestions back.
@@ -157,7 +164,7 @@ class TwinService : InputMethodService(), Host {
 
     override fun onFinishInputView(finishing: Boolean) {
         super.onFinishInputView(finishing); started = false; erasing = false; ending = null; anchor = null; view?.ghost = null
-        dictation.stop(); view?.reset(); work.execute { learned.save() }
+        dictation.stop(); view?.reset(); val all = learned.values.toList(); work.execute { all.forEach { it.save() } }
     }
     override fun onDestroy() { owner?.close(); clips.close(); dictation.stop(); sounds.close(); work.shutdown(); super.onDestroy() }
 
@@ -237,7 +244,7 @@ class TwinService : InputMethodService(), Host {
         repeat(minOf(kotlin.math.abs(dx), 12)) {
             // Right to left: sliding right goes back in the text.
             val step = dx > 0
-            val room = if (step == (typist.lang == Lang.EN)) c.getTextAfterCursor(1, 0) else c.getTextBeforeCursor(1, 0)
+            val room = if (step != typist.lang.rtl) c.getTextAfterCursor(1, 0) else c.getTextBeforeCursor(1, 0)
             if (!room.isNullOrEmpty()) typist.press(if (step) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT)
         }
         repeat(minOf(kotlin.math.abs(dy), 4)) {

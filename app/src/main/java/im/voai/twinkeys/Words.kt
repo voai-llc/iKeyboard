@@ -15,13 +15,13 @@ class Words(input: InputStream, private val lang: Lang) {
         val a = ArrayList<String>(160_000); val b = ArrayList<String>(160_000); val f = ArrayList<Int>(160_000)
         input.bufferedReader().useLines { lines ->
             for (l in lines) {
-                val t = l.indexOf('\t'); val w = l.substring(0, t); val k = w.lowercase()
+                val t = l.indexOf('\t'); val w = l.substring(0, t); val k = lang.down(w)
                 a += if (k == w) w else k; b += w; f += l.substring(t + 1).toInt()
             }
         }
         low = a.toTypedArray(); shown = b.toTypedArray(); freq = f.toIntArray()
-        Layouts.rows(lang).forEachIndexed { r, row ->
-            val shift = if (lang == Lang.EN) floatArrayOf(0f, .5f, 1.5f)[r] else 0f
+        lang.rows.forEachIndexed { r, row ->
+            val shift = lang.start(r)
             row.forEachIndexed { i, c -> spot[c] = Pair(i + shift, r.toFloat()) }
         }
     }
@@ -43,7 +43,7 @@ class Words(input: InputStream, private val lang: Lang) {
         return best.map { shown[it] }
     }
     /** How likely it is that [prefix] is just the beginning of [word]. */
-    fun promise(word: String, prefix: String) = find(word.lowercase()).let { if (it < 0) 0 else rank(it, prefix) }
+    fun promise(word: String, prefix: String) = find(lang.down(word)).let { if (it < 0) 0 else rank(it, prefix) }
     fun weightOf(word: String) = find(word).let { if (it < 0) 0 else freq[it] }
     private fun rank(i: Int, prefix: String) = freq[i] - 4 * (low[i].length - prefix.length)
 
@@ -52,16 +52,20 @@ class Words(input: InputStream, private val lang: Lang) {
     fun weight(i: Int) = freq[i]
     fun shownAt(i: Int) = shown[i]
     fun plain(c: Char) = when (c) {
-        'à', 'á', 'â', 'ä', 'ã', 'å' -> 'a'; 'è', 'é', 'ê', 'ë' -> 'e'; 'ì', 'í', 'î', 'ï' -> 'i'
-        'ò', 'ó', 'ô', 'ö', 'õ' -> 'o'; 'ù', 'ú', 'û', 'ü' -> 'u'; 'ç' -> 'c'; 'ñ' -> 'n'
+        'à', 'á', 'â', 'ä', 'ã', 'å', 'ą' -> 'a'; 'è', 'é', 'ê', 'ë', 'ę' -> 'e'; 'ì', 'í', 'î', 'ï', 'ı' -> 'i'
+        'ò', 'ó', 'ô', 'ö', 'õ' -> 'o'; 'ù', 'ú', 'û', 'ü' -> 'u'; 'ç', 'ć' -> 'c'; 'ñ', 'ń' -> 'n'
+        'ş', 'ś', 'ß' -> 's'; 'ğ' -> 'g'; 'ł' -> 'l'; 'ż', 'ź' -> 'z'; 'ÿ' -> 'y'; 'ё' -> 'е'; 'ъ' -> 'ь'
         'أ', 'إ', 'آ' -> 'ا'; 'ة' -> 'ه'; 'ى', 'ئ' -> 'ي'; 'ؤ' -> 'و'
         else -> c
     }
 
+    /** The same letters, give or take their accents. */
+    fun same(a: String, b: String) = a.length == b.length && a.indices.all { plain(a[it]) == plain(b[it]) }
+
     private fun swap(typed: Char, meant: Char): Float {
         if (typed == meant) return 0f
         if (plain(typed) == plain(meant)) return .15f
-        val a = spot[typed]; val b = spot[plain(meant)]
+        val a = spot[typed]; val b = spot[meant] ?: spot[plain(meant)]
         if (a == null || b == null) return 1.2f
         return if (abs(a.first - b.first) <= 1.05f && abs(a.second - b.second) <= 1f) .6f else 1.2f
     }
@@ -116,7 +120,7 @@ class Words(input: InputStream, private val lang: Lang) {
 }
 
 /** What the keyboard has learned. Stays in the app's private storage on this phone. */
-class Learned(private val file: File) {
+class Learned(private val file: File, private val lang: Lang = Lang.EN) {
     private val words = HashMap<String, Int>()
     private val next = HashMap<String, HashMap<String, Int>>()
 
@@ -130,18 +134,18 @@ class Learned(private val file: File) {
         }
     }
 
-    @Synchronized fun knows(word: String) = (words[word.lowercase()] ?: 0) >= 3
-    @Synchronized fun keep(word: String) { words[word.lowercase()] = 3 }
+    @Synchronized fun knows(word: String) = (words[lang.down(word)] ?: 0) >= 3
+    @Synchronized fun keep(word: String) { words[lang.down(word)] = 3 }
     @Synchronized fun saw(before: String, word: String, known: Boolean) {
-        val k = word.lowercase()
+        val k = lang.down(word)
         if (!known && k.length in 2..30) words[k] = (words[k] ?: 0) + 1
-        val m = next.getOrPut(before.lowercase()) { HashMap() }
+        val m = next.getOrPut(lang.down(before)) { HashMap() }
         m[word] = (m[word] ?: 0) + 1
         if (m.size > 30) m.remove(m.minByOrNull { it.value }!!.key)
         if (next.size > 5000) next.keys.take(500).forEach { next.remove(it) }
         if (words.size > 5000) words.entries.filter { it.value < 3 }.take(1000).forEach { words.remove(it.key) }
     }
-    @Synchronized fun after(before: String) = next[before.lowercase()]?.entries?.sortedByDescending { it.value }?.map { it.key } ?: emptyList()
+    @Synchronized fun after(before: String) = next[lang.down(before)]?.entries?.sortedByDescending { it.value }?.map { it.key } ?: emptyList()
     @Synchronized fun starting(prefix: String) = words.filter { it.value >= 3 && it.key.startsWith(prefix) && it.key != prefix }.keys.toList()
     @Synchronized fun forget() { words.clear(); next.clear(); file.delete() }
     @Synchronized fun save() = runCatching {
@@ -160,69 +164,92 @@ class Suggestion(val text: String, val slot: Slot)
 
 object Suggest {
     /** The rest of the word being typed, when it is clear enough to let the space bar accept it. */
-    fun ending(words: Words?, learned: Learned, typed: String, bar: List<Suggestion>, refused: Set<String>): String? {
+    fun ending(words: Words?, learned: Learned, lang: Lang, typed: String, bar: List<Suggestion>, refused: Set<String>): String? {
         words ?: return null
-        val low = typed.lowercase().replace('’', '\'')
+        val low = lang.down(typed).replace('’', '\'')
         if (low.length < 3 || low in refused || low.any { !it.isLetter() && it != '\'' } || learned.knows(low)) return null
         val fix = bar.firstOrNull { it.slot == Slot.FIX }?.text
         val word = fix ?: learned.starting(low).firstOrNull() ?: run {
             val some = words.complete(low, 6); val first = some.firstOrNull() ?: return null
             // "school" before "schools", when both are about as common.
-            val top = some.filter { it.length < first.length && first.startsWith(it, true) && words.weightOf(it.lowercase()) >= words.weightOf(first.lowercase()) - 20 }.minByOrNull { it.length } ?: first
-            val w = words.weightOf(top.lowercase()); val own = words.weightOf(low)
+            val top = some.filter { it.length < first.length && first.startsWith(it, true) && words.weightOf(lang.down(it)) >= words.weightOf(lang.down(first)) - 20 }.minByOrNull { it.length } ?: first
+            val w = words.weightOf(lang.down(top)); val own = words.weightOf(low)
             // What is typed may be a word of its own, such as "the" in "there". Then space must mean just that.
             if (w < 90 || own >= 110 || (own > 0 && w < own + 25)) return null
-            if (low.length == 3 && some.any { !it.startsWith(top, true) && w < words.weightOf(it.lowercase()) + 15 }) return null
+            if (low.length == 3 && some.any { !it.startsWith(top, true) && w < words.weightOf(lang.down(it)) + 15 }) return null
             top
         }
-        val whole = case(word, typed).replace('’', '\'')
+        val whole = case(word, typed, lang).replace('’', '\'')
         return if (whole.length > low.length && whole.startsWith(typed.replace('’', '\''))) whole.substring(low.length) else null
     }
 
     /** Common slips where the nearest word is the wrong one. */
     private val slips = mapOf("helo" to "hello", "wierd" to "weird", "freind" to "friend", "alot" to "a lot", "seperate" to "separate", "untill" to "until", "noone" to "no one", "aswell" to "as well")
     private val starts = mapOf(
-        Lang.EN to listOf("I", "The", "I'm"), Lang.AR to listOf("أنا", "السلام", "هل"))
-    private val follow = mapOf(
+        Lang.EN to "I The I'm", Lang.AR to "أنا السلام هل", Lang.ID to "aku saya ini", Lang.MS to "saya aku ini", Lang.TL to "ako ang hindi",
+        Lang.ES to "yo no que", Lang.PT to "eu não o", Lang.FR to "je c'est les", Lang.DE to "ich das die", Lang.IT to "io non il", Lang.NL to "ik het de",
+        Lang.PL to "ja nie to", Lang.TR to "ben bu bir", Lang.RU to "я не это").mapValues { it.value.split(' ') }
+    private val follow = mapOf(Lang.EN to mapOf(
         "i" to "am have don't", "i'm" to "not going so", "you" to "are can have", "how" to "are is do", "are" to "you the not", "thank" to "you God goodness",
         "the" to "first same best", "to" to "be the get", "of" to "the course a", "in" to "the a my", "on" to "the my a", "what" to "is are do", "good" to "morning night luck",
         "is" to "the a not", "it" to "is was will", "it's" to "a not the", "a" to "good lot few", "and" to "the I then", "see" to "you the it", "let" to "me you it", "will" to "be you have",
-        "we" to "are can have", "can" to "you we I", "do" to "you it not", "don't" to "know think have", "for" to "the you a", "have" to "a to been", "be" to "a there able",
-        "صباح" to "الخير النور الورد", "السلام" to "عليكم على عليك", "كيف" to "حالك الحال كان", "شو" to "في رأيك عم", "إن" to "شاء كان لم", "شاء" to "الله", "الحمد" to "لله", "أنا" to "في لا من",
+        "we" to "are can have", "can" to "you we I", "do" to "you it not", "don't" to "know think have", "for" to "the you a", "have" to "a to been", "be" to "a there able"),
+        Lang.AR to mapOf("صباح" to "الخير النور الورد", "السلام" to "عليكم على عليك", "كيف" to "حالك الحال كان", "شو" to "في رأيك عم", "إن" to "شاء كان لم", "شاء" to "الله", "الحمد" to "لله", "أنا" to "في لا من"),
+        Lang.ID to mapOf("aku" to "tidak mau akan", "saya" to "tidak akan mau", "kamu" to "tidak bisa mau", "terima" to "kasih", "selamat" to "pagi malam datang", "apa" to "kabar yang itu", "tidak" to "ada bisa tahu",
+            "gak" to "ada bisa tahu", "nggak" to "ada bisa tahu", "sama" to "sama saya aku", "di" to "rumah sini mana", "ke" to "rumah sini mana", "yang" to "lain itu sama", "lagi" to "di apa makan", "mau" to "ke makan pergi", "gue" to "gak mau lagi", "sampai" to "jumpa nanti besok", "hati" to "hati saya"),
+        Lang.MS to mapOf("saya" to "tidak akan nak", "aku" to "tak nak dah", "terima" to "kasih", "selamat" to "pagi malam datang", "apa" to "khabar yang itu", "tak" to "ada boleh tahu", "nak" to "pergi makan ke", "sama" to "sama dengan saya", "di" to "rumah sini mana", "jom" to "makan pergi lepak"),
+        Lang.TL to mapOf("magandang" to "umaga gabi hapon", "maraming" to "salamat", "salamat" to "po sa", "mahal" to "kita ko na", "ano" to "ang ba na", "hindi" to "ko ako na", "ako" to "ay na po", "sa" to "akin iyo mga", "ang" to "mga aking", "gusto" to "ko mo kita", "kumusta" to "ka na po"),
+        Lang.ES to mapOf("buenos" to "días", "buenas" to "noches tardes", "por" to "favor qué eso", "muchas" to "gracias", "te" to "quiero amo", "me" to "gusta voy", "no" to "me sé es", "de" to "la los que", "en" to "la el un", "a" to "la ver los", "qué" to "tal es haces", "cómo" to "estás está te"),
+        Lang.PT to mapOf("bom" to "dia", "boa" to "noite tarde", "muito" to "obrigado bom bem", "tudo" to "bem bom", "por" to "favor que isso", "eu" to "não vou te", "não" to "sei é vou", "te" to "amo", "de" to "um uma que", "o" to "que meu", "você" to "está não pode"),
+        Lang.FR to mapOf("bonne" to "nuit journée soirée", "je" to "suis ne t'aime", "merci" to "beaucoup pour", "s'il" to "te vous", "à" to "la demain toi", "de" to "la l' ma", "tu" to "es as vas", "ça" to "va fait", "c'est" to "pas bien un", "il" to "y est a"),
+        Lang.DE to mapOf("guten" to "Morgen Tag Abend", "gute" to "Nacht Idee", "vielen" to "Dank", "ich" to "bin habe liebe", "du" to "bist hast kannst", "wie" to "geht's viel ist", "es" to "ist geht gibt", "das" to "ist war", "in" to "der die den", "bis" to "später morgen dann"),
+        Lang.IT to mapOf("buona" to "notte giornata sera", "ti" to "amo voglio", "per" to "favore me la", "come" to "stai va", "non" to "è lo ho", "che" to "cosa è", "di" to "più un una", "a" to "casa dopo domani", "grazie" to "mille per"),
+        Lang.NL to mapOf("goede" to "morgen avond nacht", "dank" to "je u", "ik" to "ben heb hou", "hoe" to "gaat is", "het" to "is gaat", "in" to "de het een", "van" to "de het mijn", "tot" to "morgen straks zo", "ja" to "is dat"),
+        Lang.PL to mapOf("dzień" to "dobry", "dobry" to "wieczór", "do" to "zobaczenia domu jutra", "co" to "to słychać robisz", "nie" to "ma wiem jest", "kocham" to "cię", "na" to "pewno razie", "jak" to "się to", "w" to "domu tym"),
+        Lang.TR to mapOf("günaydın" to "canım", "iyi" to "geceler akşamlar günler", "çok" to "teşekkürler güzel iyi", "seni" to "seviyorum çok", "ne" to "zaman var kadar", "bir" to "şey gün daha", "teşekkür" to "ederim ederiz", "ben" to "de bir seni", "nasıl" to "gidiyor oldu"),
+        Lang.RU to mapOf("доброе" to "утро", "добрый" to "день вечер", "спокойной" to "ночи", "я" to "не тебя в", "как" to "дела ты это", "у" to "меня нас тебя", "не" to "знаю могу надо", "в" to "этом", "до" to "завтра встречи", "спасибо" to "большое за", "что" to "это ты"),
     )
 
-    fun case(word: String, like: String): String = when {
-        like.length > 1 && like.any { it.isLetter() } && like == like.uppercase() && like != like.lowercase() -> word.uppercase()
-        like.firstOrNull()?.isUpperCase() == true -> word.replaceFirstChar { it.uppercase() }
+    fun case(word: String, like: String, lang: Lang): String = when {
+        like.length > 1 && like.any { it.isLetter() } && like == lang.up(like) && like != lang.down(like) -> lang.up(word)
+        like.firstOrNull()?.isUpperCase() == true -> lang.title(word)
         else -> word
     }
 
     /** Suggestions for the word being typed, or for the next word when [typed] is empty. */
     fun bar(words: Words?, learned: Learned, lang: Lang, before: String, typed: String, capital: Boolean, correct: Boolean, refused: Set<String>): List<Suggestion> {
         if (typed.isEmpty()) {
-            val list = (learned.after(before) + (follow[before.lowercase()]?.split(' ') ?: emptyList()) + starts[lang]!!).distinctBy { it.lowercase() }.take(3)
-            return list.map { w -> Suggestion(if (capital) w.replaceFirstChar { it.uppercase() } else if (w == "The") "the" else w, Slot.PLAIN) }
+            val list = (learned.after(before) + (follow[lang]!![lang.down(before)]?.split(' ') ?: emptyList()) + starts[lang]!!).distinctBy { lang.down(it) }.take(3)
+            return list.map { w -> Suggestion(if (capital) lang.title(w) else if (w == "The") "the" else w, Slot.PLAIN) }
         }
         words ?: return emptyList()
-        val low = typed.lowercase().replace('’', '\'')
+        val low = lang.down(typed).replace('’', '\'')
+        // l'ami, dell'arte: a short word glued on. What follows is looked up by itself.
+        val cut = if (lang == Lang.FR || lang == Lang.IT) low.indexOf('\'') else -1
+        if (cut in 1..6 && cut < low.length - 1 && words.complete(low, 1).isEmpty() && !words.has(low)) {
+            val head = typed.substring(0, cut + 1); val rest = typed.substring(cut + 1)
+            return bar(words, learned, lang, before, rest, false, correct && low !in refused, refused).map { Suggestion(head + it.text, it.slot) }
+        }
         val shown = words.display(low)
         val known = shown != null || learned.knows(low)
-        val exact = if (shown != null) case(shown, typed) else typed
+        val exact = if (shown != null) case(shown, typed, lang) else typed
         var fix: String? = if (shown != null && exact != typed.replace('’', '\'')) exact else null
-        val more = (learned.starting(low).take(1) + words.complete(low, 4)).map { case(it, typed) }
+        val more = (learned.starting(low).take(1) + words.complete(low, 4)).map { case(it, typed, lang) }
         val fixes = if (known && more.size >= 2) emptyList() else words.fixes(low, 4)
         // Half of a long word looks like a typo of a short one.
         val half = !known && low.length >= 4 && more.isNotEmpty() && words.promise(more[0], low) > (fixes.firstOrNull()?.score ?: 0f)
-        if (!known && !half && lang == Lang.EN && fixes.isNotEmpty()) {
+        if (!known && !half && lang.fixes && fixes.isNotEmpty()) {
             val top = fixes[0]
-            if (top.score > 0 || top.cost <= .7f) fix = case(top.word, typed)
+            if (top.score > 0 || top.cost <= .7f) fix = case(top.word, typed, lang)
         }
-        slips[low]?.let { if (lang == Lang.EN) fix = case(it, typed) }
+        // The other lists are smaller, or miss many endings. There, only forgotten accents are put in.
+        if (!known && !lang.fixes && !lang.rtl && low.length > 1) fixes.filter { words.same(lang.down(it.word), low) }.maxByOrNull { words.weightOf(lang.down(it.word)) }?.let { fix = case(it.word, typed, lang) }
+        slips[low]?.let { if (lang == Lang.EN) fix = case(it, typed, lang) }
         if (!correct || low in refused || typed.any { it.isDigit() }) fix = null
         val out = ArrayList<Suggestion>()
         if (fix != null) { out += Suggestion(typed, Slot.TYPED); out += Suggestion(fix, Slot.FIX) }
         else out += Suggestion(typed, if (known) Slot.PLAIN else Slot.TYPED)
-        val rest = if (known || half) more + fixes.map { case(it.word, typed) } else fixes.map { case(it.word, typed) } + more
+        val rest = if (known || half) more + fixes.map { case(it.word, typed, lang) } else fixes.map { case(it.word, typed, lang) } + more
         for (w in rest) if (out.size < 3 && out.none { it.text.equals(w, true) }) out += Suggestion(w, Slot.PLAIN)
         return out
     }

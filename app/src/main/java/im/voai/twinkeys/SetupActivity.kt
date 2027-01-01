@@ -94,13 +94,16 @@ class SetupActivity : Activity() {
             row("Add Sound Files…", "", true) { chooseFile(2, true) }
             if (own.any { it != null }) row("Use Built-in Sounds for All", "", true) { Sounds.reset(this@SetupActivity, settings); build() }
         }
-        group("ENGLISH", null) {
+        group("LANGUAGES", "Tap the globe to go to the next language, or hold it to choose one. Words and suggestions work without internet.") {
+            for (l in Lang.entries) langSwitch(l)
+        }
+        group("TYPING", "Auto-Correction fixes whole words in English. In the other languages it only adds missing accents.") {
             switch("Auto-Capitalization", Settings.CAPS); switch("Auto-Correction", Settings.CORRECT); switch("Predictive Text", Settings.PREDICT); switch("Show Predictions Inline", Settings.INLINE)
             switch("Slide to Type", Settings.SLIDE)
             switch("Character Preview", Settings.PREVIEW); switch("“.” Shortcut", Settings.PERIOD); switch("Smart Punctuation", Settings.SMART)
         }
         group("KEYBOARDS", if (android.os.Build.VERSION.SDK_INT < 33) null else if (windowManager.isCrossWindowBlurEnabled) "Live blur: available on this phone." else "Live blur: turned off by this phone right now. Battery saver turns it off, and some makers never allow it. The keyboard is see-through without blur instead.") {
-            switch("Arabic", Settings.ARABIC); switch("Fit to 38% of the Screen", Settings.SHORT); switch("Clipboard History", Settings.CLIPS); switch("Paste Button", Settings.PASTE)
+            switch("Fit to 38% of the Screen", Settings.SHORT); switch("Clipboard History", Settings.CLIPS); switch("Paste Button", Settings.PASTE)
             if (android.os.Build.VERSION.SDK_INT >= 33) switch("Liquid Glass", Settings.GLASS)
             row("Appearance", mapOf("auto" to "Automatic", "light" to "Light", "dark" to "Dark")[settings.theme]!!, false) {
                 settings.theme = when (settings.theme) { "auto" -> "light"; "light" -> "dark"; else -> "auto" }; build()
@@ -109,7 +112,7 @@ class SetupActivity : Activity() {
         group("PRIVACY", "Learned words and copied text stay on this phone. Copied text is kept for a day, or as long as it is pinned. Passwords from password managers are skipped. When you dictate, your phone's speech service (usually Google's) hears you, and may use the internet.") {
             row("Reset Learned Words", "", true) {
                 AlertDialog.Builder(this@SetupActivity).setTitle("Reset learned words?").setMessage("Words and habits iKeyboard learned from you are deleted.")
-                    .setNegativeButton("Cancel", null).setPositiveButton("Reset") { _, _ -> Learned(File(filesDir, "learned.txt")).forget(); settings.store.edit().putInt("forget", settings.store.getInt("forget", 0) + 1).apply() }.show()
+                    .setNegativeButton("Cancel", null).setPositiveButton("Reset") { _, _ -> filesDir.listFiles { f -> f.name.startsWith("learned") }?.forEach { it.delete() }; settings.store.edit().putInt("forget", settings.store.getInt("forget", 0) + 1).apply() }.show()
             }
             row("Licenses", "", false) {
                 AlertDialog.Builder(this@SetupActivity).setTitle("Licenses").setMessage(LICENSES + "\n\n" + assets.open("inter_license.txt").bufferedReader().readText()).setPositiveButton("OK", null).show()
@@ -139,12 +142,19 @@ class SetupActivity : Activity() {
             addView(TextView(context).apply { text = value; textSize = 17f; setTextColor(if (strong) blue else gray) })
         })
     }
-    private fun LinearLayout.switch(title: String, key: String) {
+    private fun LinearLayout.switch(title: String, key: String) = switch(title, settings.on(key)) { settings.set(key, it); true }
+    private fun LinearLayout.langSwitch(l: Lang) = switch(if (l.title == l.english) l.title else "${l.english} · ${l.title}", l in settings.langs) { on ->
+        val left = settings.langs - l
+        if (!on && left.isEmpty()) { Toast.makeText(context, "Keep at least one language on", Toast.LENGTH_SHORT).show(); false }
+        else { settings.langs = if (on) left + l else left; true }
+    }
+    /** [change] says whether the switch may move. */
+    private fun LinearLayout.switch(title: String, on: Boolean, change: (Boolean) -> Boolean) {
         line()
-        val s = Switch(context, settings.on(key), dark)
+        val s = Switch(context, on, dark)
         addView(LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL; minimumHeight = 52.dp(); setPadding(16.dp(), 6.dp(), 16.dp(), 6.dp())
-            setOnClickListener { s.on = !s.on; settings.set(key, s.on) }
+            setOnClickListener { if (change(!s.on)) s.on = !s.on }
             addView(TextView(context).apply { text = title; textSize = 17f; setTextColor(ink) }, LinearLayout.LayoutParams(0, -2, 1f)); addView(s, LinearLayout.LayoutParams(62.dp(), 28.dp()))
         })
     }
@@ -205,6 +215,6 @@ class SetupActivity : Activity() {
     }
 
     companion object {
-        const val LICENSES = "English word list: Android Open Source Project, Apache License 2.0, changed.\n\nArabic word list: FrequencyWords by Hermit Dave (github.com/hermitdave/FrequencyWords), from OpenSubtitles, CC BY-SA 4.0, changed. The changed list is under the same license.\n\nEmoji names: Unicode, Inc., Unicode License v3 (unicode.org/license.txt).\n\nLiquid glass effect: Backdrop by Kyant (github.com/Kyant0/AndroidLiquidGlass), Apache License 2.0. Jetpack Compose: Android Open Source Project, Apache License 2.0.\n\niKeyboard is not made by or connected with Apple.\n\nInter Tight font:"
+        const val LICENSES = "English, Spanish, Portuguese, French, German, Italian, Dutch, Polish, Turkish and Russian word lists: Android Open Source Project, Apache License 2.0, changed.\n\nArabic, Indonesian, Malay and Filipino word lists: FrequencyWords by Hermit Dave (github.com/hermitdave/FrequencyWords), from OpenSubtitles, CC BY-SA 4.0, changed. The changed lists are under the same license.\n\nEmoji names: Unicode, Inc., Unicode License v3 (unicode.org/license.txt).\n\nLiquid glass effect: Backdrop by Kyant (github.com/Kyant0/AndroidLiquidGlass), Apache License 2.0. Jetpack Compose: Android Open Source Project, Apache License 2.0.\n\niKeyboard is not made by or connected with Apple.\n\nInter Tight font:"
     }
 }

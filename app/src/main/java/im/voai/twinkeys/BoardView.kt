@@ -61,6 +61,8 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     var look = Look(false); set(v) { field = v; invalidate() }
     var layer = Layer.LETTERS; private set
     var lang = Lang.EN; private set
+    /** The keyboards the globe switches between. */
+    var langs = listOf(Lang.EN, Lang.AR)
     var shift = Shift.OFF; private set
     var field = Field.TEXT; private set
     var globe = true; private set
@@ -296,7 +298,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         c.restore()
     }
 
-    private fun shown(k: Key) = if (k.kind == Kind.CHAR && layer == Layer.LETTERS && lang == Lang.EN && shift != Shift.OFF) k.text.uppercase() else k.text
+    private fun shown(k: Key) = if (k.kind == Kind.CHAR && layer == Layer.LETTERS && shift != Shift.OFF) lang.up(k.text) else k.text
 
     private fun drawKey(c: Canvas, k: Key) {
         val s = m.scale
@@ -326,7 +328,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
             Kind.LAYER -> label(c, k.text, k.cx, k.cy + 5.7f * s, 18f * s, ink, spread = .035f)
             Kind.EMOJI -> icons.smile(c, k.cx, k.cy, ink, .76f)
             Kind.RETURN -> enterIcon(c, k, if (strong) 0xFFFFFFFF.toInt() else ink)
-            Kind.SPACE -> if (globe && !trackpad) { text.textScaleX = .8f; label(c, if (lang == Lang.AR) "ع" else "EN", k.x + k.w - 11 * s, k.y + k.h - 6.5f * s, 13 * s, look.faint); text.textScaleX = 1f }
+            Kind.SPACE -> if (globe && !trackpad) { text.textScaleX = .8f; label(c, lang.mark, k.x + k.w - 11 * s, k.y + k.h - 6.5f * s, 13 * s, look.faint); text.textScaleX = 1f }
             else -> {}
         }
     }
@@ -400,7 +402,9 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         }
     }
 
-    private val menuItems get() = listOfNotNull("Keyboard Settings…", "English", if (globe) "العربية" else null, "Emoji", "Clipboard", "Other Keyboards…")
+    /** The menu has room for five. With more, it starts at the one in use. */
+    private val menuLangs get() = if (langs.size <= 5) langs else langs.indexOf(lang).coerceAtLeast(0).let { i -> List(5) { langs[(i + it) % langs.size] } }
+    private val menuItems get() = listOf("Keyboard Settings…") + menuLangs.map { it.title } + listOf("Emoji", "Clipboard", "Other Keyboards…")
     private val menuRow get() = minOf(50.3f, (HEAD + m.keysBottom - 76) / menuItems.size) // Less on low screens, so that all of it fits.
     private val menuH get() = 10 + menuItems.size * menuRow + 62
     private val menuY get() = m.keysBottom + 4 - menuH
@@ -410,7 +414,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         if (!glass) { shade(c); fill.color = look.menu; c.drawPath(path, fill) }
         menuItems.forEachIndexed { i, t ->
             val y = menuY + 10 + i * menuRow
-            val on = menuPick == i || (menuPick < 0 && t == if (lang == Lang.AR) "العربية" else "English")
+            val on = menuPick == i || (menuPick < 0 && t == lang.title)
             if (on) { fill.color = if (glass) look.veil else if (look.dark) 0xFF48484C.toInt() else 0xFFE9E9ED.toInt(); c.drawRoundRect(14f, y, 224f, y + menuRow - .3f, 25f, 25f, fill) }
             text.textAlign = Paint.Align.LEFT; text.textSize = 17f; text.letterSpacing = .02f; text.color = look.ink; c.drawText(t, 31f, y + menuRow / 2 + 6, text); text.letterSpacing = 0f
         }
@@ -510,7 +514,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     private fun hold(t: Touch) {
         val k = t.key ?: return
         t.later(420) {
-            val more = Layouts.more(shown(k), field)
+            val more = Layouts.more(shown(k), field, lang)
             if (more.isNotEmpty() && query == null) { open(t, more, more.indexOf(shown(k)).coerceAtLeast(0), left + k.cx, k.y) }
         }
     }
@@ -592,7 +596,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
             Kind.RETURN -> if (query != null) found.firstOrNull()?.let { host.emoji(it) } else { host.enter(); if (layer == Layer.NUMBERS || layer == Layer.SYMBOLS) show(Layer.LETTERS) }
             Kind.EMOJI -> show(Layer.EMOJI)
             Kind.MIC -> host.mic()
-            Kind.GLOBE -> host.language(if (lang == Lang.EN) Lang.AR else Lang.EN)
+            Kind.GLOBE -> host.language(langs[(langs.indexOf(lang) + 1) % langs.size])
             Kind.SHIFT -> { shiftHeld = false; if (shiftUsed && shift == Shift.ON) shift = Shift.OFF }
             else -> {}
         }
@@ -604,7 +608,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         if (shift == Shift.ON && !(shiftHeld && !t.slide)) shift = Shift.OFF
         if (q != null) search(q + s) else host.text(s)
         if (t.slide && (layer == Layer.NUMBERS || layer == Layer.SYMBOLS)) show(Layer.LETTERS)
-        else if (s == "'" && layer == Layer.NUMBERS && lang == Lang.EN) show(Layer.LETTERS)
+        else if (s == "'" && layer == Layer.NUMBERS && !lang.rtl) show(Layer.LETTERS)
     }
 
     private fun menuMove(x: Float, y: Float) {
@@ -618,10 +622,10 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         menu = false; menuTouched = false; menuPick = -1; host.resized()
         if (pick < 0) return
         host.click(Click.MODIFIER)
-        when (menuItems.getOrNull(pick)) {
+        val item = menuItems.getOrNull(pick)
+        menuLangs.firstOrNull { it.title == item }?.let { return host.language(it) }
+        when (item) {
             "Keyboard Settings…" -> host.settings()
-            "English" -> host.language(Lang.EN)
-            "العربية" -> host.language(Lang.AR)
             "Emoji" -> show(Layer.EMOJI)
             "Clipboard" -> show(Layer.CLIPS)
             "Other Keyboards…" -> host.otherKeyboards()

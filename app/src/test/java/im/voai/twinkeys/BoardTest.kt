@@ -43,7 +43,7 @@ class BoardTest {
         override fun suggestion(index: Int) { typist.pick(view.bar[index]); after() }
         override fun cursor(dx: Int, dy: Int) { edit.setSelection((edit.selectionStart + dx).coerceIn(0, edit.length())) }
         override fun emoji(s: String) { typist.emoji(s); after() }
-        override fun language(lang: Lang) { typist.lang = lang; typist.words = if (lang == Lang.AR) ar else en; view.setup(lang, view.field, view.globe, view.enter, view.hand); after() }
+        override fun language(lang: Lang) { typist.lang = lang; typist.words = words(lang); view.setup(lang, view.field, view.globe, view.enter, view.hand); after() }
         override fun hand(side: Int) { view.setup(view.lang, view.field, view.globe, view.enter, side); after() }
         override fun mic() {}
         override fun settings() {}
@@ -63,7 +63,8 @@ class BoardTest {
     companion object {
         private val assets = File("src/main/assets")
         val en by lazy { Words(File(assets, "en.txt").inputStream(), Lang.EN) }
-        val ar by lazy { Words(File(assets, "ar.txt").inputStream(), Lang.AR) }
+        private val lists = HashMap<Lang, Words>()
+        fun words(l: Lang) = if (l == Lang.EN) en else lists.getOrPut(l) { Words(File(assets, "${l.code}.txt").inputStream(), l) }
     }
 
     @Before fun start() {
@@ -177,6 +178,56 @@ class BoardTest {
         send(MotionEvent.ACTION_DOWN, Triple(0, 200f, 25f)); send(MotionEvent.ACTION_UP, Triple(0, 200f, 25f)); val was = got; type("pizza"); assertEquals(was, got); shot("emoji-search")
         send(MotionEvent.ACTION_DOWN, Triple(0, 30f, 25f)); send(MotionEvent.ACTION_UP, Triple(0, 30f, 25f)); assertEquals("$was🍕", got)
     }
+    private fun fixed(l: Lang, w: String, learned: Learned = Learned(File.createTempFile("learned", ".txt"), l)) =
+        Suggest.bar(words(l), learned, l, "", w, false, true, emptySet()).firstOrNull { it.slot == Slot.FIX }?.text ?: w
+    @Test fun `every language types all its letters`() {
+        for (l in Lang.entries) {
+            view.langs = listOf(Lang.EN, l).distinct(); field(InputType.TYPE_CLASS_TEXT); typist.lang = l; typist.words = words(l)
+            view.setup(l, Field.TEXT, true, Enter.RETURN, 0); view.unlockShift(); layout()
+            val all = l.rows.joinToString("").filter { it.isLetter() }
+            for (c in all) { view.unlockShift(); tap(c.toString()) }
+            assertEquals(l.name, all, got)
+            val keys = view.board.keys; val right = 393f - view.board.m.side
+            for (k in keys.filter { !it.strip }) { assertTrue("$l ${k.text} too narrow: ${k.w}", k.w > 22); assertTrue("$l ${k.text} outside", k.x >= 0 && k.x + k.w <= right + .5f) }
+            for (row in 0..3) keys.filter { it.row == row && !it.strip }.sortedBy { it.x }.zipWithNext { a, b -> assertTrue("$l ${a.text} ${b.text} overlap", a.x + a.w < b.x) }
+            val w = words(l); for (i in 1 until w.size) assertTrue("$l not sorted at ${w.key(i)}", w.key(i - 1) < w.key(i))
+            view.bar = typist.suggest(Typist.Spot("", "", false)); shot("lang-${l.code}")
+        }
+    }
+    @Test fun `each language has its own letters and accents`() {
+        assertEquals(listOf("i", "İ", "I"), listOf(Lang.TR.down("İ"), Lang.TR.up("i"), Lang.TR.up("ı")))
+        val r = listOf(Lang.ES to "tambien" to "también", Lang.ES to "manana" to "mañana", Lang.PT to "voce" to "você", Lang.DE to "fur" to "für", Lang.DE to "haus" to "Haus", Lang.TR to "arkadas" to "arkadaş", Lang.PL to "dziekuje" to "dziękuję",
+            Lang.ID to "jakarta" to "Jakarta", Lang.ID to "gak" to "gak", Lang.ID to "nggak" to "nggak", Lang.ID to "wkwkwk" to "wkwkwk", Lang.ID to "yg" to "yg", Lang.ID to "makann" to "makann", Lang.ID to "meeting" to "meeting", Lang.FR to "l'ecole" to "l'école", Lang.FR to "j'ai" to "j'ai", Lang.RU to "привет" to "привет", Lang.MS to "korang" to "korang", Lang.TL to "salamat" to "salamat")
+        val bad = r.filter { fixed(it.first.first, it.first.second) != it.second }.map { "${it.first.first} ${it.first.second}->${fixed(it.first.first, it.first.second)} not ${it.second}" }
+        assertTrue(bad.toString(), bad.isEmpty())
+        for ((l, half) in listOf(Lang.ID to "seka", Lang.MS to "mala", Lang.TL to "sala", Lang.ES to "grac", Lang.PT to "obri", Lang.FR to "bonj", Lang.DE to "dank", Lang.IT to "graz", Lang.NL to "bed", Lang.PL to "dzie", Lang.TR to "teşe", Lang.RU to "спас"))
+            println("$l $half: " + Suggest.bar(words(l), Learned(File.createTempFile("learned", ".txt"), l), l, "", half, false, true, emptySet()).map { it.text })
+        assertTrue(Layouts.more("s", Field.TEXT, Lang.PL).let { it[1] == "ś" }); assertEquals("ó", Layouts.more("o", Field.TEXT, Lang.PL).let { it[it.size - 2] })
+        for (l in Lang.entries) for (c in l.near) assertTrue("$l cannot type $c", l.rows.any { c in it } || l.rows.joinToString("").any { Layouts.more(it.toString(), Field.TEXT, l).contains(c.toString()) })
+    }
+    @Test fun `indonesian by globe, menu and drawing`() {
+        view.langs = listOf(Lang.EN, Lang.ID, Lang.AR)
+        tap("GLOBE"); assertEquals(Lang.ID, view.lang); type("aku gak tahu "); assertEquals("Aku gak tahu ", got)
+        tap("GLOBE"); assertEquals(Lang.AR, view.lang); tap("GLOBE"); assertEquals(Lang.EN, view.lang)
+        send(MotionEvent.ACTION_DOWN, at("GLOBE")); pause(500); shot("menu-langs"); val b = view.menuBox()!!; val row = (b.height() - 72) / 7
+        val spot = Triple(0, 100f, b.top + 10 + row * 2.5f); send(MotionEvent.ACTION_MOVE, spot); send(MotionEvent.ACTION_UP, spot); assertEquals(Lang.ID, view.lang)
+        for (l in Lang.entries) { view.langs = Lang.entries; view.setup(l, Field.TEXT, true, Enter.RETURN, 0) }
+        send(MotionEvent.ACTION_DOWN, at("GLOBE")); pause(500); shot("menu-all"); send(MotionEvent.ACTION_CANCEL, at("SPACE"))
+        for ((l, w) in listOf(Lang.ID to "sekarang", Lang.ID to "selamat", Lang.ES to "gracias", Lang.FR to "bonjour", Lang.DE to "danke", Lang.TR to "merhaba", Lang.RU to "спасибо")) {
+            view.setup(l, Field.TEXT, true, Enter.RETURN, 0); val keys = view.board.keys.filter { it.kind == Kind.CHAR && it.row < 3 }
+            val line = w.map { c -> keys.first { it.text[0] == c }.let { floatArrayOf(it.cx + 2, it.cy - 2) } }
+            val g = Swipe.guess(words(l), line, keys.associate { it.text[0] to floatArrayOf(it.cx, it.cy) }, keys[1].cx - keys[0].cx, 4); assertTrue("$l $w $g", w in g.take(2).map { l.down(it) })
+        }
+    }
+    @Test fun `languages are kept, and the phone's own is there at first`() {
+        assertEquals(listOf(Lang.ID, Lang.TL, Lang.AR), Lang.of(listOf("in", "fil", "xx", "ar", "id")))
+        assertEquals(listOf(Lang.EN), settings.langs); settings.langs = listOf(Lang.EN, Lang.ID); settings.lang = Lang.ID; assertEquals(Lang.ID, settings.lang)
+        settings.langs = listOf(Lang.EN); assertEquals(Lang.EN, settings.lang)
+        // Someone who had 1.5 keeps Arabic.
+        val app = view.context; settings.store.edit().clear().commit()
+        shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName).apply { firstInstallTime = 1; lastUpdateTime = 2 }
+        assertEquals(listOf(Lang.EN, Lang.AR), settings.langs)
+    }
     @Test fun `iphone sound files`() {
         val pcm = ByteArray(40) { it.toByte() }
         val b = java.nio.ByteBuffer.allocate(200); b.put("caff".toByteArray()).putInt(0x10000).put("desc".toByteArray()).putLong(32).putDouble(44100.0).put("lpcm".toByteArray()).putInt(2).putInt(2).putInt(1).putInt(1).putInt(16)
@@ -201,8 +252,8 @@ class BoardTest {
     }
     @Test fun `setup screen`() {
         val a = Robolectric.buildActivity(SetupActivity::class.java).setup().get(); val v = a.window.decorView
-        v.measure(View.MeasureSpec.makeMeasureSpec(1179, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(4200, View.MeasureSpec.EXACTLY)); v.layout(0, 0, 1179, 4200)
-        val b = Bitmap.createBitmap(1179, 4200, Bitmap.Config.ARGB_8888); v.draw(Canvas(b)); File("../previews").mkdirs(); File("../previews/setup.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        v.measure(View.MeasureSpec.makeMeasureSpec(1179, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(6400, View.MeasureSpec.EXACTLY)); v.layout(0, 0, 1179, 6400)
+        val b = Bitmap.createBitmap(1179, 6400, Bitmap.Config.ARGB_8888); v.draw(Canvas(b)); File("../previews").mkdirs(); File("../previews/setup.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
     @Test fun `the keyboard service starts`() {
         val s = Robolectric.buildService(TwinService::class.java).create().get()
@@ -216,7 +267,7 @@ class BoardTest {
         s.onStartInputView(chat, false); assertEquals("a link", board.offer?.text); assertTrue(board.canPaste); s.onStartInputView(chat, true); assertEquals("a link", board.offer?.text)
         s.text("a"); assertNull(board.offer); s.onStartInputView(chat, false); s.paste(board.offer!!); assertNull(board.offer); s.onStartInputView(chat, false); assertNull(board.offer)
         s.onComputeInsets(android.inputmethodservice.InputMethodService.Insets())
-        s.click(Click.KEY); s.language(Lang.AR); s.hand(1); s.text("a"); s.delete(0); s.enter(); s.cursor(2, 1); s.mic()
+        s.click(Click.KEY); s.language(Lang.AR); s.language(Lang.ID); s.text("x"); s.hand(1); s.text("a"); s.delete(0); s.enter(); s.cursor(2, 1); s.mic()
         pause(500); s.onFinishInputView(true); s.onDestroy()
     }
     /** Real glass, rendered the way a phone's graphics chip would. */

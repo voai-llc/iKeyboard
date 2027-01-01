@@ -8,7 +8,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 
 /** Turns key presses into text in the app: corrections, double-space period, smart quotes, deleting. */
-class Typist(private val settings: Settings, private val learned: Learned, private val connection: () -> InputConnection?) {
+class Typist(private val settings: Settings, var learned: Learned, private val connection: () -> InputConnection?) {
     var words: Words? = null
     var lang = Lang.EN
     private var info = EditorInfo()
@@ -60,7 +60,7 @@ class Typist(private val settings: Settings, private val learned: Learned, priva
     /** Puts in a word that was drawn, with a space before it when needed. The other guesses go in the bar. */
     fun draw(guesses: List<String>, shift: Shift) {
         val c = connection() ?: return
-        val all = guesses.map { w -> curl(if (shift == Shift.LOCK) w.uppercase() else if (shift == Shift.ON) w.replaceFirstChar { it.uppercase() } else w) }
+        val all = guesses.map { w -> curl(if (shift == Shift.LOCK) lang.up(w) else if (shift == Shift.ON) lang.title(w) else w) }
         val b = before(1); val gap = if (b.isNotEmpty() && !b[0].isWhitespace() && b[0] !in "([{“‘\"'’/@#-") " " else ""
         c.commitText(gap + all[0], 1)
         drawn = all[0] to all; undo = "" to all[0]; autoSpace = false; spaceAt = 0; ready = null
@@ -68,7 +68,7 @@ class Typist(private val settings: Settings, private val learned: Learned, priva
 
     fun suggest(s: Spot): List<Suggestion> = drawn?.takeIf { it.first == s.typed }?.second?.take(3)?.map { Suggestion(it, Slot.PLAIN) } ?: Suggest.bar(words, learned, lang, s.previous, s.typed, s.capital, settings.on(Settings.CORRECT) && !careful, synchronized(refused) { refused.toSet() })
     fun ending(s: Spot, bar: List<Suggestion>): String? = if (s.typed.isEmpty() || drawn?.first == s.typed) null else
-        Suggest.ending(words, learned, s.typed, bar, synchronized(refused) { refused.toSet() })
+        Suggest.ending(words, learned, lang, s.typed, bar, synchronized(refused) { refused.toSet() })
     /** True when nothing follows the cursor on its line. */
     fun atEnd() = connection()?.getTextAfterCursor(1, 0)?.let { it.isEmpty() || it[0] == '\n' } ?: false
     /** Space while [rest] is shown in grey after [typed]: takes the whole word. */
@@ -104,9 +104,9 @@ class Typist(private val settings: Settings, private val learned: Learned, priva
     private fun learn(previous: String, word: String) {
         if (private || word.any { it.isDigit() }) return
         val plain = word.replace('’', '\'')
-        val known = words?.has(plain.lowercase()) ?: true
+        val known = words?.has(lang.down(plain)) ?: true
         // A word at the start of a sentence says nothing about how it is normally written.
-        learned.saw(previous, if (previous.isEmpty() && known) words?.display(plain.lowercase()) ?: plain else plain, known)
+        learned.saw(previous, if (previous.isEmpty() && known) words?.display(lang.down(plain)) ?: plain else plain, known)
     }
 
     fun text(s: String) {
@@ -144,7 +144,7 @@ class Typist(private val settings: Settings, private val learned: Learned, priva
         val spot = spot() ?: return
         val out = if (s.slot == Slot.TYPED) s.text else curl(s.text)
         connection()?.apply { beginBatchEdit(); if (spot.typed.isNotEmpty()) deleteSurroundingText(spot.typed.length, 0); commitText("$out ", 1); endBatchEdit() }
-        if (s.slot == Slot.TYPED) { synchronized(refused) { refused += s.text.lowercase().replace('’', '\'') }; if (!private) learned.keep(s.text.replace('’', '\'')) }
+        if (s.slot == Slot.TYPED) { synchronized(refused) { refused += lang.down(s.text).replace('’', '\'') }; if (!private) learned.keep(s.text.replace('’', '\'')) }
         learn(spot.previous, out); autoSpace = true; undo = null; spaceAt = 0
     }
 
@@ -157,7 +157,7 @@ class Typist(private val settings: Settings, private val learned: Learned, priva
         val u = undo; undo = null
         if (step == 0 && u != null && before(u.second.length) == u.second) {
             c.beginBatchEdit(); c.deleteSurroundingText(u.second.length, 0); c.commitText(u.first, 1); c.endBatchEdit()
-            if (u.first.isNotEmpty()) synchronized(refused) { refused += u.first.lowercase().replace('’', '\'') }; ready = null
+            if (u.first.isNotEmpty()) synchronized(refused) { refused += lang.down(u.first).replace('’', '\'') }; ready = null
             return
         }
         // Every question to the app takes time, so a held key asks only what it must.
