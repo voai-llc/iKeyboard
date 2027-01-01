@@ -28,6 +28,7 @@ class Words(input: InputStream, private val lang: Lang) {
 
     private fun find(word: String): Int = low.binarySearch(word)
     fun has(word: String) = find(word) >= 0
+    fun hasPrefix(prefix: String) = find(prefix).let { it >= 0 || low.getOrNull(-it - 1)?.startsWith(prefix) == true }
     fun display(word: String): String? = find(word).let { if (it >= 0) shown[it] else null }
 
     fun complete(prefix: String, count: Int): List<String> {
@@ -189,7 +190,7 @@ object Suggest {
     private val starts = mapOf(
         Lang.EN to "I The I'm", Lang.AR to "أنا السلام هل", Lang.ID to "aku saya ini", Lang.MS to "saya aku ini", Lang.TL to "ako ang hindi",
         Lang.ES to "yo no que", Lang.PT to "eu não o", Lang.FR to "je c'est les", Lang.DE to "ich das die", Lang.IT to "io non il", Lang.NL to "ik het de",
-        Lang.PL to "ja nie to", Lang.TR to "ben bu bir", Lang.RU to "я не это", Lang.KO to "나 오늘 네", Lang.JA to "私 今日 ありがとう はい お疲れ様です", Lang.JR to "私 今日 ありがとう はい お疲れ様です", Lang.ZH to "我 你 好的 在 谢谢", Lang.ZT to "我 你 好的 在 謝謝").mapValues { it.value.split(' ') }
+        Lang.PL to "ja nie to", Lang.TR to "ben bu bir", Lang.RU to "я не это", Lang.TH to "สวัสดี ผม ฉัน", Lang.KO to "나 오늘 네", Lang.JA to "私 今日 ありがとう はい お疲れ様です", Lang.JR to "私 今日 ありがとう はい お疲れ様です", Lang.ZH to "我 你 好的 在 谢谢", Lang.ZT to "我 你 好的 在 謝謝").mapValues { it.value.split(' ') }
     fun first(lang: Lang) = starts[lang]!!
     private val follow = mapOf(Lang.EN to mapOf(
         "i" to "am have don't", "i'm" to "not going so", "you" to "are can have", "how" to "are is do", "are" to "you the not", "thank" to "you God goodness",
@@ -210,6 +211,7 @@ object Suggest {
         Lang.PL to mapOf("dzień" to "dobry", "dobry" to "wieczór", "do" to "zobaczenia domu jutra", "co" to "to słychać robisz", "nie" to "ma wiem jest", "kocham" to "cię", "na" to "pewno razie", "jak" to "się to", "w" to "domu tym"),
         Lang.TR to mapOf("günaydın" to "canım", "iyi" to "geceler akşamlar günler", "çok" to "teşekkürler güzel iyi", "seni" to "seviyorum çok", "ne" to "zaman var kadar", "bir" to "şey gün daha", "teşekkür" to "ederim ederiz", "ben" to "de bir seni", "nasıl" to "gidiyor oldu"),
         Lang.RU to mapOf("доброе" to "утро", "добрый" to "день вечер", "спокойной" to "ночи", "я" to "не тебя в", "как" to "дела ты это", "у" to "меня нас тебя", "не" to "знаю могу надо", "в" to "этом", "до" to "завтра встречи", "спасибо" to "большое за", "что" to "это ты"),
+        Lang.TH to mapOf("สวัสดี" to "ครับ ค่ะ", "ขอบคุณ" to "ครับ ค่ะ มาก", "ไม่" to "เป็นไร มี ได้", "สบาย" to "ดี", "เป็น" to "อะไร ยังไง", "ขอ" to "โทษ ให้"),
     )
 
     fun case(word: String, like: String, lang: Lang): String = when {

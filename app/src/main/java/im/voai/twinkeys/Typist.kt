@@ -125,6 +125,24 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
     private fun part(c: Char) = c.isLetterOrDigit() || c == '\'' || c == '’' || Character.getType(c) == Character.NON_SPACING_MARK.toInt()
     private fun before(n: Int) = connection()?.getTextBeforeCursor(n, 0)?.toString() ?: ""
 
+    private fun lastWord(text: String, typing: Boolean = false): String {
+        val run = text.takeLastWhile(::part)
+        if (lang != Lang.TH || run.isEmpty()) return run
+        if (typing) drawn?.first?.let { if (run.endsWith(it)) return it }
+        val breaks = BreakIterator.getWordInstance(java.util.Locale.forLanguageTag("th"))
+        breaks.setText(run)
+        var start = breaks.preceding(run.length)
+        // ICU can split an unfinished word, e.g. ขอบ|คุ while typing ขอบคุณ.
+        if (typing) {
+            var i = breaks.previous()
+            while (i != BreakIterator.DONE) {
+                if (words?.hasPrefix(run.substring(i)) == true) start = i
+                i = breaks.previous()
+            }
+        }
+        return run.substring(start)
+    }
+
     class Spot(val previous: String, val typed: String, val capital: Boolean)
 
     /** The word being typed and the one before it. Null when suggestions make no sense here. */
@@ -132,13 +150,14 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
         if (!wordy) return null
         val c = connection() ?: return null
         if (!c.getSelectedText(0).isNullOrEmpty()) return null
-        if (c.getTextAfterCursor(1, 0)?.firstOrNull()?.isLetterOrDigit() == true) return null
+        val next = c.getTextAfterCursor(1, 0)?.firstOrNull()
+        if (next != null && (next.isLetterOrDigit() || next.category == CharCategory.NON_SPACING_MARK)) return null
         val b = before(80)
-        val typed = b.takeLastWhile(::part).trimStart('\'', '’')
+        val typed = lastWord(b, typing = true).trimStart('\'', '’')
         val rest = b.dropLast(typed.length)
         if (typed.isNotEmpty() && rest.lastOrNull()?.let { it in "@#/\\_.-:" } == true) return null
         val gap = rest.trimEnd()
-        val previous = if (gap.isEmpty() || gap.last() in ".!?؟\n" || '\n' in rest.substring(gap.length)) "" else gap.takeLastWhile(::part)
+        val previous = if (gap.isEmpty() || gap.last() in ".!?؟\n" || '\n' in rest.substring(gap.length)) "" else lastWord(gap)
         return Spot(previous, typed, capital())
     }
 
@@ -147,7 +166,7 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
         settle()
         val c = connection() ?: return
         val all = guesses.map { w -> curl(if (shift == Shift.LOCK) lang.up(w) else if (shift == Shift.ON) lang.title(w) else w) }
-        val b = before(1); val gap = if (b.isNotEmpty() && !b[0].isWhitespace() && b[0] !in "([{“‘\"'’/@#-") " " else ""
+        val b = before(1); val gap = if (lang != Lang.TH && b.isNotEmpty() && !b[0].isWhitespace() && b[0] !in "([{“‘\"'’/@#-") " " else ""
         c.commitText(gap + all[0], 1)
         drawn = all[0] to all; undo = "" to all[0]; autoSpace = false; spaceAt = 0; ready = null
     }
@@ -168,7 +187,7 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
     }
     fun remember(s: Spot, bar: List<Suggestion>) { ready = Triple(s.previous, s.typed, bar) }
 
-    fun capital(): Boolean = lang.way == Way.WORDS && settings.on(Settings.CAPS) && info.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
+    fun capital(): Boolean = lang != Lang.TH && lang.way == Way.WORDS && settings.on(Settings.CAPS) && info.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
         (connection()?.getCursorCapsMode(info.inputType) ?: 0) != 0
 
     private fun curl(s: String) = if (settings.on(Settings.SMART) && free) s.replace('\'', '’') else s
@@ -240,9 +259,10 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
         settle()
         val spot = spot() ?: return
         val out = if (s.slot == Slot.TYPED) s.text else curl(s.text)
-        connection()?.apply { beginBatchEdit(); if (spot.typed.isNotEmpty()) deleteSurroundingText(spot.typed.length, 0); commitText("$out ", 1); endBatchEdit() }
+        autoSpace = lang != Lang.TH
+        connection()?.apply { beginBatchEdit(); if (spot.typed.isNotEmpty()) deleteSurroundingText(spot.typed.length, 0); commitText(if (autoSpace) "$out " else out, 1); endBatchEdit() }
         if (s.slot == Slot.TYPED) { synchronized(refused) { refused += lang.down(s.text).replace('’', '\'') }; if (!private) learned.keep(s.text.replace('’', '\'')) }
-        learn(spot.previous, out); autoSpace = true; undo = null; spaceAt = 0
+        learn(spot.previous, out); undo = null; spaceAt = 0
     }
 
     fun emoji(s: String) { settle(); undo = null; autoSpace = false; connection()?.commitText(s, 1) }
@@ -269,9 +289,17 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
         if (b.isEmpty()) return press(KeyEvent.KEYCODE_DEL) // Some fields do something of their own here.
         c.deleteSurroundingText(if (step > BoardView.WORDS) word(b) else last(b), 0)
     }
-    private fun word(b: String): Int { val t = b.trimEnd(); val n = t.takeLastWhile { !it.isWhitespace() }.length; return maxOf(1, b.length - t.length + n) }
+    private fun word(b: String): Int {
+        val t = b.trimEnd()
+        val n = if (lang == Lang.TH) lastWord(t).length else t.takeLastWhile { !it.isWhitespace() }.length
+        if (n == 0 && t.isNotEmpty()) return last(b)
+        return maxOf(1, b.length - t.length + n)
+    }
     /** Length of the last thing that looks like one character, such as a whole flag or family emoji. */
-    private fun last(b: String): Int { val i = BreakIterator.getCharacterInstance(); i.setText(b); val end = i.last(); return maxOf(1, end - i.previous()) }
+    private fun last(b: String): Int {
+        if (lang == Lang.TH && b.last() in 'ก'..'๎') return 1 // Remove one vowel or tone mark at a time.
+        val i = BreakIterator.getCharacterInstance(); i.setText(b); val end = i.last(); return maxOf(1, end - i.previous())
+    }
 
     fun press(code: Int) {
         val now = SystemClock.uptimeMillis()

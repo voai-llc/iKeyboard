@@ -174,6 +174,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     // ---- State ----
 
     fun setup(lang: Lang, field: Field, globe: Boolean, enter: Enter, hand: Int) {
+        if (lang.shifted != this.lang.shifted) unlockShift()
         reset(); composing = false; picks.set(emptyList(), -1); this.lang = lang; this.field = field; this.globe = globe; this.enter = enter; this.hand = hand
         query = null; layer = home(); rebuild(); host.resized()
     }
@@ -347,7 +348,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     }
 
     private fun shown(k: Key) = if (k.kind == Kind.KANA) k.text[(touches.values.firstOrNull { it.key === k }?.flick ?: 0).coerceAtMost(k.text.length - 1)].toString()
-        else if (k.kind == Kind.CHAR && layer == Layer.LETTERS && shift != Shift.OFF) typing.up(k.text) else k.text
+        else if (k.kind == Kind.CHAR && layer == Layer.LETTERS && shift != Shift.OFF && k.row < typing.rows.size) typing.shifted?.get(k.text[0])?.toString() ?: typing.up(k.text) else k.text
 
     private fun drawKey(c: Canvas, k: Key) {
         val s = m.scale
@@ -417,6 +418,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         val ch = t[0]
         val arabic = ch in '\u0600'..'\u06ff'
         when {
+            ch in 'ก'..'๎' -> label(c, if (ch.category == CharCategory.NON_SPACING_MARK) "◌$t" else t, x, y + 6f * s, 20 * s, color)
             arabic && ch.isLetter() -> label(c, t, x, y + 5.5f * s, 23 * s, color)
             ch.isLowerCase() -> label(c, t, x, y + 6.4f * s, 24 * s, color)
             ch.isLetter() -> label(c, t, x, y + 6.2f * s, 21.6f * s, color)
@@ -671,8 +673,10 @@ class BoardView(context: Context, private val host: Host) : View(context) {
             Mode.GRID -> { pane.pressed?.let { host.click(Click.KEY); host.emoji(it.text) }; pane.pressed = null }
             Mode.SCROLL -> { speed?.computeCurrentVelocity(1000); pane.fling((speed?.xVelocity ?: 0f) / d) }
             Mode.DRAW -> {
-                val keys = board.keys.filter { it.kind == Kind.CHAR && it.row < 3 && it.text[0].isLetter() }
-                host.drawn(t.trace, keys.associate { it.text[0] to floatArrayOf(it.cx + left, it.cy) }, keys[1].cx - keys[0].cx)
+                val keys = board.keys.filter { it.kind == Kind.CHAR && it.row < lang.rows.size && (lang == Lang.TH || it.text[0].isLetter()) }
+                val positions = keys.associateTo(HashMap()) { it.text[0] to floatArrayOf(it.cx + left, it.cy) }
+                lang.shifted?.forEach { (base, alt) -> positions[base]?.let { positions[alt] = it } }
+                host.drawn(t.trace, positions, keys[1].cx - keys[0].cx)
                 if (shift == Shift.ON) shift = Shift.OFF
             }
             Mode.CLIP -> t.clip?.let { c ->

@@ -25,7 +25,7 @@ Then open iKeyboard and follow the three steps.
 
 ## Languages
 
-English, Arabic, Indonesian, Malay, Filipino, Spanish, Portuguese, French, German, Italian, Dutch, Polish, Turkish, Russian, Korean, Japanese and Chinese.
+English, Arabic, Indonesian, Malay, Filipino, Spanish, Portuguese, French, German, Italian, Dutch, Polish, Turkish, Russian, Thai, Korean, Japanese and Chinese.
 
 ![The Indonesian, Spanish, French, German, Turkish and Russian keyboards](docs/languages.png)
 
@@ -38,6 +38,8 @@ English, Arabic, Indonesian, Malay, Filipino, Spanish, Portuguese, French, Germa
 Turn them on in the app under Languages. Your phone's own language is on from the start. Tap the globe for the next one, or hold it to choose.
 Each has its own word list for suggestions and slide to type. Whole words are corrected in English only; the others get missing accents.
 Sliding to type does not work in Korean, Japanese and Chinese.
+
+Thai uses the Kedmanee layout. Tap Shift for the other letters, Thai digits and ฿. Picking a suggestion or sliding to type leaves the spacing up to you.
 
 To add a language, add a line to `Lang` in `Layouts.kt`, its first words in `Words.kt`, and its word list with `tools/make_data.py`.
 

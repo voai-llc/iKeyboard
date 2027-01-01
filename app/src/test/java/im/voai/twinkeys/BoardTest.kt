@@ -195,11 +195,34 @@ class BoardTest {
             if (!l.converts) { for (c in all) { view.unlockShift(); tap(c.toString()) }; assertEquals(l.name, if (l.way == Way.HANGUL) Hangul.join(all) else all, got) }
             val keys = view.board.keys; val right = 393f - view.board.m.side
             for (k in keys.filter { !it.strip }) { assertTrue("$l ${k.text} too narrow: ${k.w}", k.w > 22); assertTrue("$l ${k.text} outside", k.x >= 0 && k.x + k.w <= right + .5f) }
-            for (row in 0..3) keys.filter { it.row == row && !it.strip }.sortedBy { it.x }.zipWithNext { a, b -> assertTrue("$l ${a.text} ${b.text} overlap", a.x + a.w < b.x) }
+            for (row in 0..l.rows.size) keys.filter { it.row == row && !it.strip }.sortedBy { it.x }.zipWithNext { a, b -> assertTrue("$l ${a.text} ${b.text} overlap", a.x + a.w < b.x) }
             if (l.converts) { after(); shot("lang-${l.code}"); continue }
             val w = words(l); for (i in 1 until w.size) assertTrue("$l not sorted at ${w.key(i)}", w.key(i - 1) < w.key(i))
             view.bar = typist.suggest(Typist.Spot("", "", false)); shot("lang-${l.code}")
         }
+    }
+    @Test fun `Thai shift types Kedmanee characters and delete removes one mark`() {
+        view.langs = listOf(Lang.EN, Lang.TH); tap("GLOBE")
+        assertEquals(Shift.OFF, view.shift)
+        val height = view.heightPt
+        tap("SHIFT"); shot("lang-th-shift"); tap("ด"); type("รง")
+        assertEquals("โรง", got)
+        tap("SHIFT"); tap("/"); assertEquals("โรง๑", got)
+        tap("LAYER"); assertEquals(height, view.heightPt, .01f); tap("กขค")
+        type("ที่"); tap("DELETE"); assertEquals("โรง๑ที", got)
+        tap("DELETE"); assertEquals("โรง๑ท", got)
+        tap("ี"); edit.setSelection(edit.length() - 1); assertNull(typist.spot())
+    }
+    @Test fun `Thai suggestions and swipes join words without spaces`() {
+        view.langs = listOf(Lang.EN, Lang.TH); tap("GLOBE")
+        type("สวัสด"); typist.pick(view.bar.first { it.text == "สวัสดี" })
+        type("ขอบคุ"); typist.pick(view.bar.first { it.text == "ขอบคุณ" })
+        assertEquals("สวัสดีขอบคุณ", got)
+        typist.delete(BoardView.WORDS + 1); assertEquals("สวัสดี", got)
+        view.slide = true; trail("ครับ"); assertEquals("สวัสดีครับ", got)
+        tap("DELETE"); assertEquals("สวัสดี", got)
+        tap("SPACE"); assertEquals("สวัสดี ", got)
+        typist.emoji("👍🏽"); typist.delete(BoardView.WORDS + 1); assertEquals("สวัสดี ", got)
     }
     @Test fun `each language has its own letters and accents`() {
         assertEquals(listOf("i", "İ", "I"), listOf(Lang.TR.down("İ"), Lang.TR.up("i"), Lang.TR.up("ı")))
@@ -357,7 +380,7 @@ class BoardTest {
     }
     private fun androidLuminance(c: Int) = android.graphics.Color.luminance(c).toDouble()
     @Test fun `languages are kept, and the phone's own is there at first`() {
-        assertEquals(listOf(Lang.ID, Lang.TL, Lang.AR), Lang.of(listOf("in", "fil", "xx", "ar", "id")))
+        assertEquals(listOf(Lang.ID, Lang.TL, Lang.AR, Lang.TH), Lang.of(listOf("in", "fil", "xx", "ar", "id", "th")))
         assertEquals(listOf(Lang.KO, Lang.JA, Lang.ZT, Lang.ZH), Lang.of(listOf("ko", "ja", "zh-Hant-TW", "zh-HK", "zh-Hans-CN")))
         assertEquals(listOf(Lang.EN), settings.langs); settings.langs = listOf(Lang.EN, Lang.ID); settings.lang = Lang.ID; assertEquals(Lang.ID, settings.lang)
         settings.langs = listOf(Lang.EN); assertEquals(Lang.EN, settings.lang)
@@ -449,7 +472,7 @@ class BoardTest {
     }
     /** Draws a word the way a finger does: corners cut, a bit off the keys. */
     private fun trail(word: String, miss: Float = 0f, random: java.util.Random = java.util.Random(4), before: () -> Unit = {}) {
-        val pts = word.filter { it.isLetter() }.map { at(it.toString()) }.map { Triple(0, it.second + (random.nextGaussian() * miss).toFloat(), it.third + (random.nextGaussian() * miss).toFloat()) }
+        val pts = word.filter { it.isLetter() || it.category == CharCategory.NON_SPACING_MARK }.map { at(it.toString()) }.map { Triple(0, it.second + (random.nextGaussian() * miss).toFloat(), it.third + (random.nextGaussian() * miss).toFloat()) }
         val line = pts.zipWithNext().flatMap { (a, b) -> (0 until 10).map { i -> floatArrayOf(a.second + (b.second - a.second) * i / 10, a.third + (b.third - a.third) * i / 10) } } + listOf(floatArrayOf(pts.last().second, pts.last().third))
         val soft = line.indices.map { i -> val w = line.subList(maxOf(0, i - 2), minOf(line.size, i + 3)); if (i == 0 || i == line.size - 1) line[i] else floatArrayOf(w.map { it[0] }.average().toFloat(), w.map { it[1] }.average().toFloat()) }
         send(MotionEvent.ACTION_DOWN, Triple(0, soft[0][0], soft[0][1])); soft.drop(1).forEach { send(MotionEvent.ACTION_MOVE, Triple(0, it[0], it[1])) }

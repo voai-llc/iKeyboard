@@ -6,7 +6,7 @@ enum class Layer { LETTERS, NUMBERS, SYMBOLS, PAD, PAD_SYMBOLS, EMOJI, CLIPS, PI
 enum class Way { WORDS, HANGUL, KANA, ROMAJI, PINYIN }
 private const val QWERTY = "qwertyuiop asdfghjkl zxcvbnm"
 /** [title] is shown in the globe menu, [mark] on the space bar. [near] letters come first when a key is held. [fixes]: whole words may be corrected, and not only accents. */
-enum class Lang(val code: String, val english: String, val title: String, val mark: String, val speech: String, rows: String, val near: String = "", val rtl: Boolean = false, val fixes: Boolean = false, val way: Way = Way.WORDS) {
+enum class Lang(val code: String, val english: String, val title: String, val mark: String, val speech: String, rows: String, val near: String = "", val rtl: Boolean = false, val fixes: Boolean = false, val way: Way = Way.WORDS, shifted: String? = null) {
     EN("en", "English", "English", "EN", "en-US", QWERTY, fixes = true),
     AR("ar", "Arabic", "العربية", "ع", "ar", "ضصثقفغعهخحج شسيبلاتنمكط ذءؤرىةوزظد", rtl = true),
     ID("id", "Indonesian", "Bahasa Indonesia", "ID", "id-ID", QWERTY, "é"),
@@ -21,12 +21,15 @@ enum class Lang(val code: String, val english: String, val title: String, val ma
     PL("pl", "Polish", "Polski", "PL", "pl-PL", QWERTY, "ąćęłńóśżź"),
     TR("tr", "Turkish", "Türkçe", "TR", "tr-TR", "qwertyuıopğü asdfghjklşi zxcvbnmöç", "âîû"),
     RU("ru", "Russian", "Русский", "RU", "ru-RU", "йцукенгшщзх фывапролджэ ячсмитьбю", "ёъ"),
+    TH("th", "Thai", "ไทย", "ไทย", "th-TH", "ๅ/-ภถุึคตจขช ๆไำพะัีรนยบล ฟหกดเ้่าสวงฃ ผปแอิืทมใฝ",
+        shifted = "+๑๒๓๔ู฿๕๖๗๘๙ ๐\"ฎฑธํ๊ณฯญฐ, ฤฆฏโฌ็๋ษศซ.ฅ ()ฉฮฺ์?ฒฬฦ"),
     KO("ko", "Korean", "한국어", "한", "ko-KR", "ㅂㅈㄷㄱㅅㅛㅕㅑㅐㅔ ㅁㄴㅇㄹㅎㅗㅓㅏㅣ ㅋㅌㅊㅍㅠㅜㅡ", way = Way.HANGUL),
     JA("ja", "Japanese, Kana", "日本語かな", "空白", "ja-JP", "あかさ たなは まやら わ、", way = Way.KANA),
     JR("ja-latn", "Japanese, Romaji", "日本語ローマ字", "ローマ字", "ja-JP", "qwertyuiop asdfghjklー zxcvbnm", way = Way.ROMAJI),
     ZH("zh", "Chinese, Simplified", "简体中文", "拼音", "zh-CN", QWERTY, way = Way.PINYIN),
     ZT("zh-hant", "Chinese, Traditional", "繁體中文", "拼音", "zh-TW", QWERTY, way = Way.PINYIN);
 
+    val shifted = shifted?.let { rows.zip(it).toMap() }
     val rows = rows.split(' ')
     private val locale = java.util.Locale.forLanguageTag(code)
     // Turkish has its own pairs: i and İ, ı and I.
@@ -37,7 +40,7 @@ enum class Lang(val code: String, val english: String, val title: String, val ma
     val converts get() = way == Way.KANA || way == Way.ROMAJI || way == Way.PINYIN
     val japanese get() = way == Way.KANA || way == Way.ROMAJI
     /** On the key that goes back to the letters. */
-    val back get() = when (way) { Way.HANGUL -> "가나다"; Way.KANA, Way.ROMAJI -> "あいう"; Way.PINYIN -> "拼音"; else -> if (this == AR) "أ ب ج" else if (this == RU) "АБВ" else "ABC" }
+    val back get() = when (way) { Way.HANGUL -> "가나다"; Way.KANA, Way.ROMAJI -> "あいう"; Way.PINYIN -> "拼音"; else -> if (this == AR) "أ ب ج" else if (this == RU) "АБВ" else if (this == TH) "กขค" else "ABC" }
     fun title(s: String) = s.replaceFirstChar { it.toString().uppercase(locale) }
     /** How far row [r] is moved in, in keys. */
     fun start(r: Int) = if (rtl) 0f else (columns - rows[r].length) / 2f
@@ -84,14 +87,16 @@ fun fitted(width: Float, topRoom: Float, room: Float, height: Float): Metrics {
     return Metrics(width, false, topRoom, a)
 }
 
-class Board(val keys: List<Key>, val m: Metrics) {
+class Board(val keys: List<Key>, val m: Metrics, private val bottom: Int) {
+    // Keep the same height when switching between four Thai rows and three symbol rows.
+    val pitchY = m.pitchY * 4 / (bottom + 1)
     /** The nearest key, so there are no dead spots between keys. */
     fun at(x: Float, y: Float): Key? {
         if (y < m.bar - m.gapY / 2) return null
         if (y > m.keysBottom + minOf(m.gapY, m.strip * .15f)) {
             return keys.filter { it.strip }.minByOrNull { kotlin.math.abs(x - it.cx) }?.takeIf { kotlin.math.abs(x - it.cx) < 30 * m.scale }
         }
-        val row = ((y - m.bar + m.gapY / 2) / m.pitchY).toInt().coerceIn(0, 3)
+        val row = ((y - m.bar + m.gapY / 2) / pitchY).toInt().coerceIn(0, bottom)
         return keys.filter { row >= it.row && row < it.row + it.span && !it.strip }.minByOrNull { k -> maxOf(k.x - x, x - (k.x + k.w), 0f) }
     }
 }
@@ -110,13 +115,15 @@ object Layouts {
 
     fun build(layer: Layer, lang: Lang, field: Field, globe: Boolean, m: Metrics, mic: Boolean = true, close: Boolean = true, gboard: Boolean = false): Board {
         val keys = ArrayList<Key>()
+        val bottom = if (layer == Layer.LETTERS && lang.way != Way.KANA) lang.rows.size else 3
+        val board = Board(keys, m, bottom)
         val usable = m.width - 2 * m.side + m.gapX
         fun unit(columns: Int) = usable / columns
         fun put(kind: Kind, text: String, row: Int, from: Float, units: Float, u: Float, to: Layer = Layer.LETTERS, sub: String = "") {
-            keys += Key(kind, text, m.side + from * u, m.bar + row * m.pitchY, units * u - m.gapX, m.keyH, row, to, sub = sub)
+            keys += Key(kind, text, m.side + from * u, m.bar + row * board.pitchY, units * u - m.gapX, board.pitchY - m.gapY, row, to, sub = sub)
         }
         fun line(chars: String, row: Int, from: Float, u: Float) = chars.forEachIndexed { i, c -> put(Kind.CHAR, c.toString(), row, from + i, 1f, u) }
-        fun strip(kind: Kind, x: Float) { keys += Key(kind, "", x - 14, m.keysBottom + m.iconY - 14, 28f, 28f, 4, strip = true) }
+        fun strip(kind: Kind, x: Float) { keys += Key(kind, "", x - 14, m.keysBottom + m.iconY - 14, 28f, 28f, bottom + 1, strip = true) }
 
         if (layer == Layer.PAD || layer == Layer.PAD_SYMBOLS) {
             val u = unit(3)
@@ -137,7 +144,7 @@ object Layouts {
             // iPhones have nothing here. Android forms often need a way to go on to the next field.
             strip(Kind.RETURN, m.width - 42.5f * m.scale)
             if (close) strip(Kind.HIDE, m.width - 96.5f * m.scale)
-            return Board(keys, m)
+            return board
         }
 
         if (layer == Layer.LETTERS && lang.way == Way.KANA) {
@@ -151,7 +158,7 @@ object Layouts {
             strip(if (globe) Kind.GLOBE else Kind.EMOJI, 41.8f * m.scale)
             if (mic) strip(Kind.MIC, m.width - 42.5f * m.scale)
             if (close) strip(Kind.HIDE, m.width - (if (mic) 96.5f else 42.5f) * m.scale)
-            return Board(keys, m)
+            return board
         }
 
         val u = unit(10)
@@ -172,9 +179,10 @@ object Layouts {
                 put(Kind.DELETE, "", 2, 8.7f, 1.3f, u)
             }
             else -> if (lang != Lang.AR) {
-                val v = unit(lang.columns); val side = lang.start(2); val wide = if (side >= 1.5f) side - .2f else side
-                line(lang.rows[0], 0, lang.start(0), v); line(lang.rows[1], 1, lang.start(1), v)
-                put(Kind.SHIFT, "", 2, 0f, wide, v); line(lang.rows[2], 2, side, v); put(Kind.DELETE, "", 2, lang.columns - wide, wide, v)
+                val last = lang.rows.lastIndex
+                val v = unit(lang.columns); val side = lang.start(last); val wide = if (side >= 1.5f) side - .2f else side
+                lang.rows.forEachIndexed { i, r -> line(r, i, lang.start(i), v) }
+                put(Kind.SHIFT, "", last, 0f, wide, v); put(Kind.DELETE, "", last, lang.columns - wide, wide, v)
             } else {
                 val v = unit(11)
                 lang.rows.forEachIndexed { i, r -> line(r, i, 0f, v) }
@@ -188,18 +196,18 @@ object Layouts {
             val num = layer == Layer.NUMBERS
             put(Kind.LAYER, modeName, 3, 0f, 1.5f, u, mode); put(Kind.CHAR, if (!num) "<" else if (lang == Lang.AR) "،" else if (lang.japanese) "、" else if (lang.converts) "，" else ",", 3, 1.5f, 1f, u)
             put(Kind.SPACE, "", 3, 2.5f, 4f, u); put(Kind.CHAR, if (!num) ">" else if (lang.converts) "。" else ".", 3, 6.5f, 1f, u)
-        } else if (globe) { put(Kind.LAYER, modeName, 3, 0f, 1.25f, u, mode); put(Kind.EMOJI, "", 3, 1.25f, 1.25f, u) }
-        else put(Kind.LAYER, modeName, 3, 0f, 2.5f, u, mode)
+        } else if (globe) { put(Kind.LAYER, modeName, bottom, 0f, 1.25f, u, mode); put(Kind.EMOJI, "", bottom, 1.25f, 1.25f, u) }
+        else put(Kind.LAYER, modeName, bottom, 0f, 2.5f, u, mode)
         if (!gboard || letters) when (field) {
-            Field.EMAIL -> { put(Kind.SPACE, "", 3, 2.5f, 3f, u); put(Kind.CHAR, "@", 3, 5.5f, 1f, u); put(Kind.CHAR, ".", 3, 6.5f, 1f, u) }
-            Field.URL -> { put(Kind.SPACE, "", 3, 2.5f, 3f, u); put(Kind.CHAR, "/", 3, 5.5f, 1f, u); put(Kind.CHAR, ".", 3, 6.5f, 1f, u) }
-            else -> put(Kind.SPACE, "", 3, 2.5f, 5f, u)
+            Field.EMAIL -> { put(Kind.SPACE, "", bottom, 2.5f, 3f, u); put(Kind.CHAR, "@", bottom, 5.5f, 1f, u); put(Kind.CHAR, ".", bottom, 6.5f, 1f, u) }
+            Field.URL -> { put(Kind.SPACE, "", bottom, 2.5f, 3f, u); put(Kind.CHAR, "/", bottom, 5.5f, 1f, u); put(Kind.CHAR, ".", bottom, 6.5f, 1f, u) }
+            else -> put(Kind.SPACE, "", bottom, 2.5f, 5f, u)
         }
-        put(Kind.RETURN, "", 3, 7.5f, 2.5f, u)
+        put(Kind.RETURN, "", bottom, 7.5f, 2.5f, u)
         strip(if (globe) Kind.GLOBE else Kind.EMOJI, 41.8f * m.scale)
         if (mic) strip(Kind.MIC, m.width - 42.5f * m.scale)
         if (close) strip(Kind.HIDE, m.width - (if (mic) 96.5f else 42.5f) * m.scale)
-        return Board(keys, m)
+        return board
     }
 
     private val held = mapOf(
