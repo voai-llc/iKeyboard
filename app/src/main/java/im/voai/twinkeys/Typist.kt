@@ -31,6 +31,7 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
     private var autoSpace = false
     private var spaceAt = 0L
     private var drawn: Pair<String, List<String>>? = null
+    private var thaiSwipe = false
     private var ready: Triple<String, String, List<Suggestion>>? = null
 
     fun start(info: EditorInfo, again: Boolean = false) {
@@ -51,7 +52,7 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
 
     // ---- Korean, Japanese and Chinese: text that is still being put together ----
 
-    private fun clear() { raw = ""; mark = -1; found = null; sound.clear(); wrote.clear() }
+    private fun clear() { raw = ""; mark = -1; found = null; thaiSwipe = false; sound.clear(); wrote.clear() }
     private fun shown(): String = when (lang.way) {
         Way.HANGUL -> Hangul.join(raw)
         Way.THAI24 -> if (raw.isEmpty()) "" else ways().firstOrNull()?.text ?: Thai24.literal(raw)
@@ -98,7 +99,8 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
         mark = -1
         if (raw.isEmpty()) { i.commitText(c.text, 1); if (!private && said.isNotEmpty()) learned.saw(said, c.text, true); said = c.text; found = null; return }
         val part = raw.take(c.used)
-        keep(part, c.text); if (!private && said.isNotEmpty()) learned.saw(said, c.text, true)
+        if (!thaiSwipe) keep(part, c.text)
+        if (!private && said.isNotEmpty()) learned.saw(said, c.text, true)
         sound.append(part); wrote.append(c.text); said = c.text
         i.beginBatchEdit(); i.commitText(c.text, 1); raw = raw.drop(c.used).trimStart('\''); found = null
         if (raw.isEmpty()) { if (sound.length > part.length) keep(sound.toString(), wrote.toString()); clear() } else show()
@@ -108,6 +110,7 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
     val canPredictThai get() = wordy && !careful && settings.on(Settings.PREDICT)
     private fun thai(s: String) {
         val c = connection() ?: return
+        if (thaiSwipe) settle()
         undo = null; autoSpace = false; spaceAt = 0
         val ch = s.singleOrNull()
         if (!canPredictThai || engine == null || ch == null || (ch.lowercaseChar() !in 'a'..'x' && (ch !in 'ก'..'๎' || ch in "ๆฯ฿"))) {
@@ -185,9 +188,18 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
     }
 
     /** Puts in a word that was drawn, with a space before it when needed. The other guesses go in the bar. */
-    fun draw(guesses: List<String>, shift: Shift) {
+    fun draw(line: List<FloatArray>, keys: Map<Char, FloatArray>, key: Float, shift: Shift) {
+        val guesses = Swipe.guess(words ?: return, line, keys, key, if (lang == Lang.TH24) 12 else 4)
+        if (guesses.isEmpty()) return
         settle()
         val c = connection() ?: return
+        if (lang == Lang.TH24) {
+            // A swipe is one editable word, even when the alternatives have different lengths.
+            raw = guesses.first(); thaiSwipe = true
+            remember(raw, guesses.map { Cand(it, raw.length) })
+            show()
+            return
+        }
         val all = guesses.map { w -> curl(if (shift == Shift.LOCK) lang.up(w) else if (shift == Shift.ON) lang.title(w) else w) }
         val b = before(1); val gap = if (lang != Lang.TH && b.isNotEmpty() && !b[0].isWhitespace() && b[0] !in "([{“‘\"'’/@#-") " " else ""
         c.commitText(gap + all[0], 1)
@@ -295,7 +307,8 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
         val c = connection() ?: return
         autoSpace = false; spaceAt = 0
         if (raw.isNotEmpty()) {
-            if (mark >= 0) mark = -1 else { raw = if (lang.way == Way.ROMAJI) Kana.drop(raw) else raw.dropLast(1); found = null }
+            if (thaiSwipe) raw = ""
+            else if (mark >= 0) mark = -1 else { raw = if (lang.way == Way.ROMAJI) Kana.drop(raw) else raw.dropLast(1); found = null }
             if (raw.isEmpty()) { clear(); c.commitText("", 1) } else show()
             return
         }

@@ -57,7 +57,7 @@ class BoardTest {
         override fun settings() { opened++ }
         override fun otherKeyboards() {}
         override fun recentEmoji() = settings.recent
-        override fun drawn(line: List<FloatArray>, keys: Map<Char, FloatArray>, key: Float) { val g = Swipe.guess(typist.words!!, line, keys, key, 4); if (g.isNotEmpty()) typist.draw(g, view.shift); after() }
+        override fun drawn(line: List<FloatArray>, keys: Map<Char, FloatArray>, key: Float) { typist.draw(line, keys, key, view.shift); after() }
         override fun deleted() { after() }
         override fun clips() = clipList.toList()
         override fun paste(c: Clip) { typist.emoji(c.text); after() }
@@ -66,7 +66,11 @@ class BoardTest {
         override fun dropClip(c: Clip?) { if (c == null) clipList.removeAll { !it.pinned } else clipList.remove(c) }
         override fun resized() { if (::view.isInitialized) layout() }
     }
-    private fun speak(l: Lang) { typist.settle(); typist.forget(); typist.lang = l; if (l.converts) typist.engine = engine(l) else typist.words = words(l) }
+    private fun speak(l: Lang) {
+        typist.settle(); typist.forget(); typist.lang = l
+        if (l.converts) typist.engine = engine(l) else typist.words = words(l)
+        if (l == Lang.TH24) typist.words = words(Lang.TH)
+    }
     private fun after() { if (typist.lang.converts) { view.autoShift(false); view.bar = emptyList(); view.offerWays(typist.ways().also { typist.remember(typist.raw, it) }.map { it.text }, typist.at, typist.raw.isNotEmpty()); return }; view.autoShift(typist.capital()); view.bar = typist.spot()?.let { s -> typist.suggest(s).also { typist.remember(s, it) } } ?: emptyList() }
 
     companion object {
@@ -312,7 +316,7 @@ class BoardTest {
         tap("123"); tap("1"); tap("กขค"); assertEquals(Layer.LETTERS, view.layer)
     }
     @Test fun `Thai 24 holds a letter, offers completions and respects private fields`() {
-        use(Lang.TH24)
+        use(Lang.TH24); view.slide = true
         thaiKeys("สวัส"); assertTrue("สวัสดี" in view.picks.items); shot("thai24-choices")
         tap("DELETE"); assertEquals(3, typist.raw.length)
         choose("สวัสดี"); assertEquals("สวัสดี", got)
@@ -325,6 +329,25 @@ class BoardTest {
         val right = key.copy(second = key.second + 10)
         send(MotionEvent.ACTION_DOWN, right); send(MotionEvent.ACTION_UP, right)
         assertEquals("แ", got); assertFalse(view.composing); assertTrue(typist.raw.isEmpty())
+    }
+    @Test fun `Thai 24 swipes offer alternatives and join with tapped words`() {
+        use(Lang.TH24); view.slide = true
+        val key = at("ปแฉ)")
+        val right = key.copy(second = key.second + 19)
+        send(MotionEvent.ACTION_DOWN, key.copy(second = key.second - 19))
+        send(MotionEvent.ACTION_MOVE, right); send(MotionEvent.ACTION_UP, right)
+        assertEquals("แ", got); tap("DELETE")
+        trail("สวัสดี", 3f); assertEquals("สวัสดี", got)
+        trail("ครับ", 3f); assertEquals("สวัสดีครับ", got)
+        tap("DELETE"); assertEquals("สวัสดี", got)
+        trail("กิน")
+        assertTrue(view.picks.items.toString(), view.picks.items.containsAll(listOf("กิน", "ดิน")))
+        choose("ดิน"); assertEquals("สวัสดีดิน", got)
+        trail("ขอบคุณ"); thaiKeys("ครับ"); tap("RETURN")
+        assertEquals("สวัสดีดินขอบคุณครับ", got)
+        thaiKeys("ภาษา"); trail("ไทย"); tap("SPACE")
+        assertEquals("สวัสดีดินขอบคุณครับภาษาไทย", got)
+        assertFalse(view.composing)
     }
     @Test fun `Thai 24 expands choices and finishes the word when switching keyboards`() {
         use(Lang.TH24); thaiKeys("สวัส")
@@ -556,7 +579,9 @@ class BoardTest {
     }
     /** Draws a word the way a finger does: corners cut, a bit off the keys. */
     private fun trail(word: String, miss: Float = 0f, random: java.util.Random = java.util.Random(4), before: () -> Unit = {}) {
-        val pts = word.filter { it.isLetter() || it.category == CharCategory.NON_SPACING_MARK }.map { at(it.toString()) }.map { Triple(0, it.second + (random.nextGaussian() * miss).toFloat(), it.third + (random.nextGaussian() * miss).toFloat()) }
+        val pts = word.filter { it.isLetter() || it.category == CharCategory.NON_SPACING_MARK }.map { c ->
+            at(if (view.lang == Lang.TH24) Thai24.groups.first { c in it } else c.toString())
+        }.map { Triple(0, it.second + (random.nextGaussian() * miss).toFloat(), it.third + (random.nextGaussian() * miss).toFloat()) }
         val line = pts.zipWithNext().flatMap { (a, b) -> (0 until 10).map { i -> floatArrayOf(a.second + (b.second - a.second) * i / 10, a.third + (b.third - a.third) * i / 10) } } + listOf(floatArrayOf(pts.last().second, pts.last().third))
         val soft = line.indices.map { i -> val w = line.subList(maxOf(0, i - 2), minOf(line.size, i + 3)); if (i == 0 || i == line.size - 1) line[i] else floatArrayOf(w.map { it[0] }.average().toFloat(), w.map { it[1] }.average().toFloat()) }
         send(MotionEvent.ACTION_DOWN, Triple(0, soft[0][0], soft[0][1])); soft.drop(1).forEach { send(MotionEvent.ACTION_MOVE, Triple(0, it[0], it[1])) }

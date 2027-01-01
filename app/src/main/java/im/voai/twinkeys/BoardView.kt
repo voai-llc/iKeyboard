@@ -663,10 +663,12 @@ class BoardView(context: Context, private val host: Host) : View(context) {
                     return
                 }
                 val k = board.at(x - left, y); val old = t.key
-                if (slide && lang.way == Way.WORDS && !t.slide && t.mode == Mode.KEY && old?.kind == Kind.CHAR && layer == Layer.LETTERS && query == null) {
+                if (slide && (lang.way == Way.WORDS || lang == Lang.TH24) && !t.slide && t.mode == Mode.KEY && old?.kind == Kind.CHAR && layer == Layer.LETTERS && query == null) {
                     t.trace += floatArrayOf(x, y)
                     // Far enough from where it started to be a drawing and not a sloppy tap.
-                    if (kotlin.math.hypot(x - t.sx, y - t.sy) > 30 * m.scale) { t.stop(); t.mode = Mode.DRAW; t.key = null; return }
+                    if (kotlin.math.hypot(x - t.sx, y - t.sy) > 30 * m.scale && (!old.grouped || k !== board.at(t.sx - left, t.sy))) {
+                        t.stop(); t.mode = Mode.DRAW; t.key = null; return
+                    }
                 }
                 if (k === old) return
                 if (old?.kind == Kind.DELETE || old?.kind == Kind.LEFT || old?.kind == Kind.RIGHT) { t.stop(); return }
@@ -705,8 +707,17 @@ class BoardView(context: Context, private val host: Host) : View(context) {
             Mode.GRID -> { pane.pressed?.let { host.click(Click.KEY); host.emoji(it.text) }; pane.pressed = null }
             Mode.SCROLL -> { speed?.computeCurrentVelocity(1000); pane.fling((speed?.xVelocity ?: 0f) / d) }
             Mode.DRAW -> {
-                val keys = board.keys.filter { it.kind == Kind.CHAR && it.row < lang.rows.size && (lang == Lang.TH || it.text[0].isLetter()) }
-                val positions = keys.associateTo(HashMap()) { it.text[0] to floatArrayOf(it.cx + left, it.cy) }
+                val keys = board.keys.filter { it.kind == Kind.CHAR && it.row < lang.rows.size && (lang.thai || it.text[0].isLetter()) }
+                val positions = HashMap<Char, FloatArray>()
+                for (k in keys) {
+                    if (!k.grouped) { positions[k.text[0]] = floatArrayOf(k.cx + left, k.cy); continue }
+                    // Aim between the printed letter and the center so either gesture works.
+                    for (i in 0 until k.text.length / 2) {
+                        val cx = k.cx + left + k.w * (if (k.text.length == 2) 0f else if (i == 0) -.13f else .13f)
+                        positions[k.text[i]] = floatArrayOf(cx, k.cy + .12f * k.h)
+                        positions[k.text[k.text.lastIndex - i]] = floatArrayOf(cx, k.cy - .12f * k.h)
+                    }
+                }
                 lang.shifted?.forEach { (base, alt) -> positions[base]?.let { positions[alt] = it } }
                 host.drawn(t.trace, positions, keys[1].cx - keys[0].cx)
                 if (shift == Shift.ON) shift = Shift.OFF

@@ -37,12 +37,13 @@ English, Arabic, Indonesian, Malay, Filipino, Spanish, Portuguese, French, Germa
 
 Turn them on in the app under Languages. Your phone's own language is on from the start. Tap the globe for the next one, or hold it to choose.
 Each has its own word list for suggestions and slide to type. Whole words are corrected in English only; the others get missing accents.
-Sliding to type does not work in Korean, Japanese, Chinese or Thai 24 Keys.
+Sliding to type does not work in Korean, Japanese or Chinese.
 
 Thai has two keyboards. Enable either or both under Languages.
 
 - **Thai** uses Kedmanee. Tap Shift for the other letters, Thai digits and ฿.
 - **Thai, 24 Keys** groups letters on larger keys. Tap once per letter and watch the suggestions, or hold a key and slide to choose an exact character. Tap the arrow to see more choices. Both keys marked **รับคำเสนอ** keep the current suggestion. Tap **วรรค** to add a space.
+  With Slide to Type and Predictive Text enabled, slide across the groups for a whole word. Tap another suggestion to replace it or press delete to undo the swipe. Slide the next word to continue without a space.
 
 To add a language, add a line to `Lang` in `Layouts.kt`, its first words in `Words.kt`, and its word list with `tools/make_data.py`.
 

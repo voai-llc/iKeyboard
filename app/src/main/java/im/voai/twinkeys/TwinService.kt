@@ -148,7 +148,6 @@ class TwinService : InputMethodService(), Host {
         window.window?.insetsController?.hide(WindowInsets.Type.captionBar())
         clips.look()
         typist.start(info); val lang = langFor(info); loadWords(lang)
-        v.slide = settings.on(Settings.SLIDE) && typist.wordy
         v.langs = settings.langs
         v.setup(lang, fieldOf(info.inputType), v.langs.size > 1, typist.enterKind(), settings.hand)
         val offer = clips.fresh
@@ -228,6 +227,7 @@ class TwinService : InputMethodService(), Host {
     /** Brings capitals and suggestions up to date with the text. The searching happens off the main thread. */
     private fun refresh(late: Boolean = false) {
         val v = view ?: return
+        v.slide = settings.on(Settings.SLIDE) && (if (typist.lang == Lang.TH24) typist.canPredictThai else typist.wordy)
         // News of an earlier key can arrive after a tap on shift, and must not undo it.
         typist.capital().let { if (!late || it != capital) v.autoShift(it); capital = it }
         if (!late) v.offer = null
@@ -269,11 +269,9 @@ class TwinService : InputMethodService(), Host {
     override fun suggestion(index: Int) { if (typist.lang.converts) { view?.picks?.items?.getOrNull(index)?.let { t -> typist.ways().firstOrNull { it.text == t }?.let { c -> dictation.stop(); typist.take(c); refresh() } }; return }; view?.bar?.getOrNull(index)?.let { typist.pick(it); refresh() } }
     override fun emoji(s: String) { view?.offer = null; typist.emoji(s); if (typist.lang.converts) refresh(); settings.recent = (listOf(s) + settings.recent).distinct().take(30) }
     override fun drawn(line: List<FloatArray>, keys: Map<Char, FloatArray>, key: Float) {
-        val w = typist.words ?: return
         val v = view ?: return
         dictation.stop()
-        val guesses = Swipe.guess(w, line, keys, key, 4)
-        if (guesses.isNotEmpty()) { typist.draw(guesses, v.shift); refresh() }
+        typist.draw(line, keys, key, v.shift); refresh()
     }
     override fun clips() = clips.list()
     override fun paste(c: Clip) { dictation.stop(); clips.used(); typist.emoji(c.text); refresh() }
