@@ -1,0 +1,58 @@
+# iKeyboard
+
+iOS keyboard for Android. It looks and behaves like the iPhone's keyboard in iOS 27, in English, Arabic and emoji.
+
+Android 11 or newer. The app has no internet permission, so it can't send your typing anywhere.
+
+| Light | Dark |
+|---|---|
+| ![Light glass over a colourful app](docs/light-glass.png) | ![Dark glass over a colourful app](docs/dark-glass.png) |
+
+| Letter preview | Slide to type | Paste |
+|---|---|---|
+| ![The pressed letter floats over its key](docs/key-preview.png) | ![A word drawn over the letters](docs/slide.png) | ![Copied text offered above the keys](docs/paste.png) |
+
+| Emoji | Clipboard | Arabic |
+|---|---|---|
+| ![Emoji page](docs/emoji.png) | ![Clipboard history](docs/clipboard.png) | ![Arabic letters](docs/arabic.png) |
+
+The pictures are drawn by the app's tests, not photographed on a phone.
+
+## What it does
+
+- Liquid glass panel on Android 13 and newer, with live blur of the app behind it on phones that allow window blur
+- Suggestions, corrections and grey word endings that the space bar accepts
+- Slide to type, a trackpad on the space bar, one-handed mode, dictation
+- Copied text is offered above the keys, with a clipboard history that stays on the phone
+- Key sounds, and your own sound file for each kind of key
+
+<img src="docs/sounds.png" width="300" alt="Sound settings with a row for each kind of key">
+
+## Build
+
+You need JDK 17 or newer and the Android SDK (platform 37).
+
+    ./gradlew :app:assembleDebug         # app/build/outputs/apk/debug/
+    ./gradlew :app:testDebugUnitTest     # also draws pictures into previews/
+
+Install the APK, open iKeyboard and follow the three steps.
+
+To sign release builds, put `twinkeys.jks` (key alias `twinkeys`) and `twinkeys.properties` (`password=...`) in `signing/`.
+That folder is not in git. Keep a copy of yours: updates only install over an app signed with the same key.
+
+## Code
+
+Everything is in `app/src/main/java/im/voai/twinkeys/` (Twinkeys was the first name).
+
+- `BoardView.kt`: drawing and touch. `Layouts.kt`: keys and sizes. `Look.kt`: colours and icons. `EmojiPane.kt`: emoji page
+- `Glass.kt`: the glass, and the blur of the app behind
+- `Words.kt`: suggestions and corrections. `Swipe.kt`: slide to type. `Typist.kt`: changes to the text
+- `TwinService.kt`: the Android keyboard service. `Sounds.kt`: key sounds. `Clips.kt`: clipboard
+- `tools/make_data.py` makes the word and emoji lists, `tools/make_sounds.py` the key sounds
+
+## License
+
+The code is under the [MIT License](LICENSE). Other people's work in this repo keeps its own license: see [NOTICE.md](NOTICE.md).
+
+iKeyboard is not made by, connected with or approved by Apple. iPhone and iOS are trademarks of their owners. No Apple files are
+included: the font is Inter Tight, the icons are drawn in code and the sounds are generated. Sizes and light colours were measured from public pictures.

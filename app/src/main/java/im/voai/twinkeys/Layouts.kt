@@ -1,0 +1,150 @@
+package im.voai.twinkeys
+
+enum class Kind { CHAR, SHIFT, DELETE, LAYER, EMOJI, SPACE, RETURN, GLOBE, MIC }
+enum class Layer { LETTERS, NUMBERS, SYMBOLS, PAD, PAD_SYMBOLS, EMOJI, CLIPS }
+enum class Lang { EN, AR }
+enum class Field { TEXT, EMAIL, URL, NUMBER, DECIMAL, PHONE }
+
+/** A key, placed in points. [strip] keys are the bare icons under the keyboard. */
+class Key(
+    val kind: Kind, val text: String, val x: Float, val y: Float, val w: Float, val h: Float,
+    val row: Int, val to: Layer = Layer.LETTERS, val strip: Boolean = false, val sub: String = "",
+) {
+    val cx get() = x + w / 2
+    val cy get() = y + h / 2
+}
+
+/** All sizes in points of a 393 pt wide iPhone, measured from the pictures in Apple's iOS 27 guide. [tall] stretches the heights only. */
+class Metrics(val width: Float, val compact: Boolean, topRoom: Float = 0f, val tall: Float = 1f) {
+    val scale = if (compact) 1f else (width / 393f).coerceIn(.9f, 1.12f)
+    val side = 6.2f * scale
+    val gapX = 6.15f * scale
+    val gapY = (if (compact) 7f else 11f * tall) * scale
+    val keyH = (if (compact) 33f else 43.3f * tall) * scale
+    val bar = if (topRoom > 0) topRoom else (if (compact) 40f else 52f * tall) * scale
+    val radius = (if (compact) 7f else 8.5f) * scale
+    val strip = (if (compact) 40f else 78f * tall) * scale
+    val iconY = (if (compact) 20f else 38.3f * tall) * scale
+    val pitchY get() = keyH + gapY
+    val keysBottom get() = bar + 4 * pitchY - gapY
+    val height get() = keysBottom + strip
+    /** The strip with room for the system's own buttons under the icons. */
+    fun stripWith(room: Float) = maxOf(strip, iconY + 18 + room)
+}
+
+/** Sizes that make the whole keyboard, with [room] for system buttons, [height] points high. */
+fun fitted(width: Float, topRoom: Float, room: Float, height: Float): Metrics {
+    var a = .72f; var b = 1.7f
+    repeat(20) { val v = (a + b) / 2; val m = Metrics(width, false, topRoom, v); if (m.keysBottom + m.stripWith(room) > height) b = v else a = v }
+    return Metrics(width, false, topRoom, a)
+}
+
+class Board(val keys: List<Key>, val m: Metrics) {
+    /** The nearest key, so there are no dead spots between keys. */
+    fun at(x: Float, y: Float): Key? {
+        if (y < m.bar - m.gapY / 2) return null
+        if (y > m.keysBottom + minOf(m.gapY, m.strip * .15f)) {
+            return keys.filter { it.strip }.minByOrNull { kotlin.math.abs(x - it.cx) }?.takeIf { kotlin.math.abs(x - it.cx) < 30 * m.scale }
+        }
+        val row = ((y - m.bar + m.gapY / 2) / m.pitchY).toInt().coerceIn(0, 3)
+        return keys.filter { it.row == row && !it.strip }.minByOrNull { k -> maxOf(k.x - x, x - (k.x + k.w), 0f) }
+    }
+}
+
+object Layouts {
+    private val en = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
+    val ar = listOf("ضصثقفغعهخحج", "شسيبلاتنمكط", "ذءؤرىةوزظد")
+    private val numbers = listOf("1234567890", "-/:;()$&@\"")
+    private val symbols = listOf("[]{}#%^*+=", "_\\|~<>€£¥•")
+    private val numbersAr = listOf("١٢٣٤٥٦٧٨٩٠", "-/:؛()$&@\"")
+
+    fun rows(lang: Lang) = if (lang == Lang.AR) ar else en
+
+    fun build(layer: Layer, lang: Lang, field: Field, globe: Boolean, m: Metrics): Board {
+        val keys = ArrayList<Key>()
+        val usable = m.width - 2 * m.side + m.gapX
+        fun unit(columns: Int) = usable / columns
+        fun put(kind: Kind, text: String, row: Int, from: Float, units: Float, u: Float, to: Layer = Layer.LETTERS, sub: String = "") {
+            keys += Key(kind, text, m.side + from * u, m.bar + row * m.pitchY, units * u - m.gapX, m.keyH, row, to, sub = sub)
+        }
+        fun line(chars: String, row: Int, from: Float, u: Float) = chars.forEachIndexed { i, c -> put(Kind.CHAR, c.toString(), row, from + i, 1f, u) }
+        fun strip(kind: Kind, x: Float) { keys += Key(kind, "", x - 14, m.keysBottom + m.iconY - 14, 28f, 28f, 4, strip = true) }
+
+        if (layer == Layer.PAD || layer == Layer.PAD_SYMBOLS) {
+            val u = unit(3)
+            val subs = listOf("", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ")
+            for (i in 0 until 9) {
+                val t = if (layer == Layer.PAD) "${i + 1}" else listOf("1", "2", "3", "(", "/", ")", "N", ",", ".")[i]
+                put(Kind.CHAR, t, i / 3, (i % 3).toFloat(), 1f, u, sub = if (layer == Layer.PAD && field == Field.PHONE) subs[i] else "")
+            }
+            if (layer == Layer.PAD_SYMBOLS) {
+                put(Kind.LAYER, "123", 3, 0f, 1f, u, Layer.PAD)
+                put(Kind.CHAR, "*", 3, 1f, .5f, u); put(Kind.CHAR, "#", 3, 1.5f, .5f, u)
+            } else {
+                if (field == Field.PHONE) put(Kind.LAYER, "+*#", 3, 0f, 1f, u, Layer.PAD_SYMBOLS)
+                if (field == Field.DECIMAL) put(Kind.CHAR, ".", 3, 0f, 1f, u)
+                put(Kind.CHAR, "0", 3, 1f, 1f, u)
+            }
+            put(Kind.DELETE, "", 3, 2f, 1f, u)
+            // iPhones have nothing here. Android forms often need a way to go on to the next field.
+            strip(Kind.RETURN, m.width - 42.5f * m.scale)
+            return Board(keys, m)
+        }
+
+        val u = unit(10)
+        when (layer) {
+            Layer.NUMBERS, Layer.SYMBOLS -> {
+                val num = layer == Layer.NUMBERS
+                val set = if (!num) symbols else if (lang == Lang.AR) numbersAr else numbers
+                line(set[0], 0, 0f, u); line(set[1], 1, 0f, u)
+                put(Kind.LAYER, if (num) "#+=" else if (lang == Lang.AR) "١٢٣" else "123", 2, 0f, 1.3f, u, if (num) Layer.SYMBOLS else Layer.NUMBERS)
+                val p = if (lang == Lang.AR) ".،؟!'" else ".,?!'"
+                p.forEachIndexed { i, c -> put(Kind.CHAR, c.toString(), 2, 1.5f + i * 1.4f, 1.4f, u) }
+                put(Kind.DELETE, "", 2, 8.7f, 1.3f, u)
+            }
+            else -> if (lang == Lang.EN) {
+                line(en[0], 0, 0f, u); line(en[1], 1, .5f, u)
+                put(Kind.SHIFT, "", 2, 0f, 1.3f, u); line(en[2], 2, 1.5f, u); put(Kind.DELETE, "", 2, 8.7f, 1.3f, u)
+            } else {
+                val v = unit(11)
+                ar.forEachIndexed { i, r -> line(r, i, 0f, v) }
+                put(Kind.DELETE, "", 2, 10f, 1f, v)
+            }
+        }
+        val letters = layer == Layer.LETTERS
+        val modeName = if (!letters) (if (lang == Lang.AR) "أ ب ج" else "ABC") else if (lang == Lang.AR) "١٢٣" else "123"
+        val mode = if (letters) Layer.NUMBERS else Layer.LETTERS
+        if (globe) { put(Kind.LAYER, modeName, 3, 0f, 1.25f, u, mode); put(Kind.EMOJI, "", 3, 1.25f, 1.25f, u) }
+        else put(Kind.LAYER, modeName, 3, 0f, 2.5f, u, mode)
+        when (field) {
+            Field.EMAIL -> { put(Kind.SPACE, "", 3, 2.5f, 3f, u); put(Kind.CHAR, "@", 3, 5.5f, 1f, u); put(Kind.CHAR, ".", 3, 6.5f, 1f, u) }
+            Field.URL -> { put(Kind.SPACE, "", 3, 2.5f, 3f, u); put(Kind.CHAR, "/", 3, 5.5f, 1f, u); put(Kind.CHAR, ".", 3, 6.5f, 1f, u) }
+            else -> put(Kind.SPACE, "", 3, 2.5f, 5f, u)
+        }
+        put(Kind.RETURN, "", 3, 7.5f, 2.5f, u)
+        strip(if (globe) Kind.GLOBE else Kind.EMOJI, 41.8f * m.scale)
+        strip(Kind.MIC, m.width - 42.5f * m.scale)
+        return Board(keys, m)
+    }
+
+    private val held = mapOf(
+        "q" to "", "e" to "ëéeèêěẽēėę", "r" to "rř", "t" to "tțťþ", "y" to "yÿŷý", "u" to "ūųůűũûüùúu", "i" to "įīıĩîïìíi", "o" to "õōøœôöòóo",
+        "a" to "aàáâäǎæãåāăą", "s" to "sßśšş", "d" to "dďð", "g" to "gğġ", "h" to "hħ", "k" to "kķ", "l" to "ļľłl", "z" to "zžźż", "c" to "cçćčċ", "n" to "ńñňņn", "w" to "wŵ",
+        "0" to "°0", "-" to "-–—•", "/" to "/\\", "$" to "¢£$€¥₩₪", "&" to "&§", "\"" to "«»„“”\"", "." to "….", "?" to "¿?", "!" to "¡!", "'" to "`‘’'", "%" to "%‰", "=" to "≈≠=",
+        "ا" to "اأإآٱ", "ى" to "ىئ", "ه" to "هة", "و" to "وؤ", "ي" to "يئى", "ل" to "ل", "،" to "،,", "؟" to "؟?", "؛" to "؛;",
+    )
+
+    /** What holding a key offers, including the key itself. */
+    fun more(key: String, field: Field): List<String> {
+        if (key == "." && (field == Field.EMAIL || field == Field.URL)) return listOf(".edu", ".org", ".net", ".com", ".")
+        if (key == "." && field == Field.DECIMAL) return listOf(".", ",", "-")
+        if (key == "0" && field == Field.PHONE) return listOf("0", "+")
+        if (key == "0" && field == Field.NUMBER) return listOf("0", "-")
+        if (field == Field.NUMBER || field == Field.DECIMAL || field == Field.PHONE) return emptyList()
+        "١٢٣٤٥٦٧٨٩٠".indexOf(key).let { if (key.length == 1 && it >= 0) return listOf(key, "1234567890"[it].toString()) }
+        val low = key.lowercase()
+        val list = held[low]?.map { it.toString() } ?: return emptyList()
+        if (list.size < 2) return emptyList()
+        return if (low != key) list.map { if (it == "ß") "ẞ" else it.uppercase() } else list
+    }
+}

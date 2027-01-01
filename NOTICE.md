@@ -1,0 +1,13 @@
+# Work by others
+
+| What | From | License |
+|---|---|---|
+| `app/src/main/res/font/inter_tight.ttf` | Inter Tight | SIL Open Font License 1.1, see `app/src/main/assets/inter_license.txt` |
+| `app/src/main/assets/en.txt` | Android Open Source Project word list, changed | Apache License 2.0 |
+| `app/src/main/assets/ar.txt` | [FrequencyWords](https://github.com/hermitdave/FrequencyWords) by Hermit Dave, from OpenSubtitles, changed | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), also for the changed list |
+| `app/src/main/assets/emoji.txt` | Emoji names by Unicode, Inc. | [Unicode License v3](https://www.unicode.org/license.txt) |
+| Liquid glass effect (downloaded by the build) | [Backdrop](https://github.com/Kyant0/AndroidLiquidGlass) by Kyant | Apache License 2.0 |
+| Jetpack Compose (downloaded by the build) | Android Open Source Project | Apache License 2.0 |
+| `gradle/wrapper/`, `gradlew`, `gradlew.bat` | Gradle | Apache License 2.0 |
+
+Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0

@@ -1,0 +1,663 @@
+package im.voai.twinkeys
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.View
+import kotlin.math.abs
+
+enum class Shift { OFF, ON, LOCK }
+/** Which sound a key makes. [title] names it in the settings. */
+enum class Click(val title: String) { KEY("Letters, Numbers, Symbols"), SPACE("Space Bar"), RETURN("Return (Enter)"), DELETE("Delete"), MODIFIER("Shift, 123 and Others") }
+enum class Enter { RETURN, SEARCH, GO, SEND, NEXT, DONE }
+
+interface Host {
+    fun click(kind: Click)
+    fun text(s: String)
+    fun space()
+    fun enter()
+    /** [step] counts up while the key is held. */
+    fun delete(step: Int)
+    fun suggestion(index: Int)
+    fun cursor(dx: Int, dy: Int)
+    fun emoji(s: String)
+    fun language(lang: Lang)
+    fun hand(side: Int)
+    fun mic()
+    fun settings()
+    fun otherKeyboards()
+    fun recentEmoji(): List<String>
+    /** A held delete key was let go. */
+    fun deleted()
+    /** A word drawn over the letters: the finger's line, and where the letters are. */
+    fun drawn(line: List<FloatArray>, keys: Map<Char, FloatArray>, key: Float)
+    fun clips(): List<Clip>
+    fun paste(c: Clip)
+    /** What was copied last, whatever it is. */
+    fun pasteLast()
+    fun pin(c: Clip)
+    /** Null: everything that is not pinned. */
+    fun dropClip(c: Clip?)
+    fun resized()
+}
+
+/**
+ * The whole keyboard. Everything is in points (the same size as dp). The view is taller than the keyboard:
+ * the see-through part on top leaves room for key previews and the globe menu.
+ */
+@SuppressLint("ViewConstructor", "ClickableViewAccessibility")
+class BoardView(context: Context, private val host: Host) : View(context) {
+    companion object { const val HEAD = 130f; const val SEARCH = 48f; const val SHARE = .38f; const val WORDS = 18 }
+
+    var look = Look(false); set(v) { field = v; invalidate() }
+    var layer = Layer.LETTERS; private set
+    var lang = Lang.EN; private set
+    var shift = Shift.OFF; private set
+    var field = Field.TEXT; private set
+    var globe = true; private set
+    var enter = Enter.RETURN; set(v) { field = v; invalidate() }
+    var hand = 0; private set
+    var preview = true
+    /** The rest of a word, in grey after the app's cursor. The space bar takes it. */
+    var ghost: Ghost? = null; set(v) { if (field !== v) { field = v; invalidate() } }
+    val ghostShown get() = ghost != null && !page && query == null && !menu
+    private val ghostPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply { color = 0xB08A8A8E.toInt() }
+    /** Needs (0, 0) to be the top left of this view. */
+    private fun drawGhost(c: Canvas) {
+        val g = ghost ?: return
+        if (!ghostShown) return
+        ghostPaint.textSize = g.size; ghostPaint.textAlign = if (g.rtl) Paint.Align.RIGHT else Paint.Align.LEFT
+        c.drawText(g.text, g.x, g.base, ghostPaint)
+    }
+    var slide = false
+    var low = true
+    var listening = false; set(v) { field = v; invalidate() }
+    var bar: List<Suggestion> = emptyList(); set(v) { field = v; invalidate() }
+    /** Just copied: iOS 27 offers it above the keys, in place of the suggestions. Holding it opens everything copied. */
+    var offer: Clip? = null; set(v) { if (field !== v) { field = v; invalidate() } }
+    /** Not null while searching emoji: the letters go here and not into the app. */
+    var query: String? = null; private set
+    private var found: List<String> = emptyList()
+    private var foundScroll = 0f
+    var navigation = 0f; set(v) { if (field != v) { field = v; rebuild(); if (page) reopen() } }
+
+    private val d = resources.displayMetrics.density
+    private var full = 393f
+    private var left = 0f
+    var board = Layouts.build(layer, lang, field, globe, Metrics(393f, false)); private set
+    private val m get() = board.m
+    val pane = EmojiPane(this)
+    val clipPane = ClipPane(this)
+    private val page get() = layer == Layer.EMOJI || layer == Layer.CLIPS
+    fun clipsChanged() { if (layer == Layer.CLIPS) { clipPane.update(host.clips()); invalidate() } }
+    private val icons = Icons()
+    private val face: Typeface = resources.getFont(R.font.inter_tight)
+    private val text = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply { typeface = face; fontVariationSettings = "'wght' 420" }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val shadow = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+    private val box = RectF()
+    private val timer = Handler(Looper.getMainLooper())
+
+    /** Where the keyboard itself starts, in points from the top of the view. */
+    val top get() = HEAD - if (query != null) SEARCH else 0f
+    val panelTopPx get() = (top * d).toInt()
+    val menuOpen get() = menu
+    private val stripH get() = m.stripWith(navigation)
+
+    /** On: [Glass] draws the panel, keys and popups, and asks this view only for what goes on them. */
+    var glass = false; set(v) { field = v; invalidate() }
+    var changed: (() -> Unit)? = null
+    override fun invalidate() { super.invalidate(); changed?.invoke() }
+    val headPt get() = top
+    val fullPt get() = full
+    val leftPt get() = left
+    val heightPt get() = HEAD + m.keysBottom + stripH
+    val keysShown get() = !page
+    /** There is something to paste: shows a button at the end of the bar. */
+    var canPaste = false; set(v) { if (field != v) { field = v; invalidate() } }
+    /** The width of one suggestion. */
+    val slotW get() = (m.width - if (canPaste) 42 * m.scale else 0f) / 3
+    val fixSlot get() = if (offer == null && keysShown && query == null && home() != Layer.PAD) bar.indexOfFirst { it.slot == Slot.FIX } else -1
+    fun held(k: Key) = touches.values.any { it.key === k && (it.mode == Mode.KEY || it.mode == Mode.HELD || it.mode == Mode.POPUP) }
+    fun strong(k: Key) = k.kind == Kind.RETURN && enter != Enter.RETURN
+    /** Keys that show a preview right now. */
+    fun callouts(): List<Key> = if (!preview || !keysShown || layer == Layer.PAD || layer == Layer.PAD_SYMBOLS) emptyList()
+        else (touches.values.filter { it.mode == Mode.KEY }.mapNotNull { it.key } + listOfNotNull(lingering)).filter { it.kind == Kind.CHAR }.distinct()
+    fun popupBox(): RectF? = popup?.let { RectF(it.x, it.y, it.x + it.w, it.y + 66) }
+    fun menuBox(): RectF? = if (menu) RectF(4.5f, menuY, 233.5f, menuY + menuH) else null
+    fun drawBase(c: Canvas) { pane.tick(); clipPane.tick(); c.save(); c.scale(d, d); drawBoard(c); c.restore() }
+    fun drawOver(c: Canvas, what: Int) {
+        c.save(); c.scale(d, d); if (what == 0) drawGhost(c); c.translate(0f, HEAD)
+        when (what) { 0 -> { drawTrail(c); c.translate(left, 0f); callouts().forEach { drawCallout(c, it) } }; 1 -> popup?.let { drawPopup(c, it) }; 2 -> if (menu) drawMenu(c) }
+        c.restore()
+    }
+
+    // ---- State ----
+
+    fun setup(lang: Lang, field: Field, globe: Boolean, enter: Enter, hand: Int) {
+        reset(); this.lang = lang; this.field = field; this.globe = globe; this.enter = enter; this.hand = hand
+        query = null; layer = home(); rebuild(); host.resized()
+    }
+    fun reset() {
+        touches.values.forEach { it.stop() }; touches.clear(); popup = null; menu = false; lingering = null; pane.pressed = null; invalidate()
+    }
+    private fun home() = if (field == Field.NUMBER || field == Field.DECIMAL || field == Field.PHONE) Layer.PAD else Layer.LETTERS
+    fun autoShift(on: Boolean) { if (shift != Shift.LOCK && !shiftHeld) { val s = if (on) Shift.ON else Shift.OFF; if (s != shift) { shift = s; invalidate() } } }
+    fun unlockShift() { shift = Shift.OFF; invalidate() }
+
+    private fun show(l: Layer) {
+        layer = l
+        if (l == Layer.CLIPS) { query = null; rebuild(); clipPane.open(full, m, host.clips()); host.resized() }
+        else if (l == Layer.EMOJI) { query = null; rebuild(); pane.open(full, m, host.recentEmoji()); host.resized() } else rebuild()
+    }
+    private fun rebuild() {
+        val compact = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE && resources.configuration.smallestScreenWidthDp < 600
+        val oneHand = hand != 0 && !compact && !page
+        val w = if (oneHand) full * .84f else full
+        left = if (oneHand && hand > 0) full - w else 0f
+        val pad = home() == Layer.PAD
+        board = Layouts.build(if (page) Layer.LETTERS else layer, lang, field, globe, sizes(w, compact, if (pad) 10f else 0f))
+        requestLayout(); invalidate()
+    }
+    /** Upright, the keyboard takes [SHARE] of the screen. On its side that would leave no usable keys. */
+    private fun sizes(w: Float, compact: Boolean, topRoom: Float): Metrics {
+        if (compact || !low) return Metrics(w, compact, topRoom)
+        // The largest answer: some of these leave out the system bars.
+        val screen = maxOf(context.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds.height() / d,
+            resources.displayMetrics.heightPixels / d, resources.configuration.screenHeightDp.toFloat())
+        return fitted(w, topRoom, navigation, screen * SHARE)
+    }
+    private fun reopen() { if (layer == Layer.EMOJI) pane.open(full, m, host.recentEmoji()); if (layer == Layer.CLIPS) clipPane.open(full, m, host.clips()) }
+    fun openEmoji() = show(Layer.EMOJI)
+    private fun search(s: String?) {
+        val was = query != null; query = s; found = if (s == null) emptyList() else EmojiData.search(s).ifEmpty { if (s.isBlank()) host.recentEmoji() else emptyList() }; foundScroll = 0f
+        if (was != (s != null)) { host.resized(); requestLayout() }
+        invalidate()
+    }
+
+    override fun onMeasure(ws: Int, hs: Int) {
+        val w = MeasureSpec.getSize(ws)
+        if (w > 0 && abs(w / d - full) > .5f) { full = w / d; rebuild(); reopen() }
+        setMeasuredDimension(w, ((HEAD + m.keysBottom + stripH) * d).toInt())
+    }
+
+    // ---- Drawing ----
+
+    private class Popup(val items: List<String>, val x: Float, val y: Float, val cell: Float, var pick: Int) { val w get() = items.size * cell + 18 }
+    private var popup: Popup? = null
+    private var lingering: Key? = null
+    private var menu = false
+    private var menuPick = -1
+    private val trackpad get() = touches.values.any { it.mode == Mode.TRACKPAD }
+
+    override fun onDraw(c: Canvas) {
+        if (glass) return
+        pane.tick(); clipPane.tick()
+        c.save(); c.scale(d, d)
+        drawGhost(c)
+        val h = height / d
+        path.rewind(); val r = 27f * if (m.compact) .7f else 1f
+        path.addRoundRect(0f, top, full, h + 40, r, r, Path.Direction.CW)
+        fill.style = Paint.Style.FILL; fill.color = look.panel; c.drawPath(path, fill)
+        fill.style = Paint.Style.STROKE; fill.strokeWidth = .8f; fill.color = look.edge; c.drawPath(path, fill); fill.style = Paint.Style.FILL
+        drawBoard(c)
+        c.translate(0f, HEAD)
+        drawTrail(c)
+        c.save(); c.translate(left, 0f); callouts().forEach { drawCallout(c, it) }; c.restore()
+        popup?.let { drawPopup(c, it) }
+        if (menu) drawMenu(c)
+        c.restore()
+    }
+
+    private fun drawBoard(c: Canvas) {
+        c.save()
+        if (query != null) drawSearch(c)
+        c.translate(0f, HEAD)
+        if (layer == Layer.EMOJI) pane.draw(c, look, text, icons)
+        else if (layer == Layer.CLIPS) clipPane.draw(c, look, text, icons)
+        else {
+            c.save(); c.translate(left, 0f)
+            if (query == null && home() != Layer.PAD) drawBar(c)
+            for (k in board.keys) drawKey(c, k)
+            c.restore()
+            if (left > 0 || m.width < full - 1) {
+                val x = if (left > 0) left / 2 else (full + m.width) / 2
+                icons.chevron(c, x, m.bar + 2 * m.pitchY - m.gapY / 2, look.faint, left == 0f)
+            }
+        }
+        c.restore()
+    }
+
+    private fun label(c: Canvas, s: String, x: Float, y: Float, size: Float, color: Int, maxWidth: Float = 0f, spread: Float = 0f) {
+        if (spread > 0) text.letterSpacing = spread
+        text.textAlign = Paint.Align.CENTER; text.color = color; text.textSize = size; text.isFakeBoldText = false
+        if (maxWidth > 0) { val w = text.measureText(s); if (w > maxWidth) text.textSize = size * maxOf(.62f, maxWidth / w) }
+        val s2 = if (maxWidth > 0 && text.measureText(s) > maxWidth) "…" + s.takeLast(text.breakText(s, false, maxWidth - 12, null)) else s
+        c.drawText(s2, x, y, text); text.letterSpacing = 0f
+    }
+
+    private fun drawOffer(c: Canvas, o: Clip) {
+        val y = m.bar / 2; val x = m.width / 2; val edge = m.width * .07f
+        fill.color = look.line
+        for (e in listOf(edge, m.width - edge)) c.drawRect(e - .4f, y - 12, e + .4f, y + 12, fill)
+        if (touches.values.any { it.mode == Mode.BAR }) { fill.color = look.held; c.drawRoundRect(edge + 4, y - 20, m.width - edge - 4, y + 20, 18f, 18f, fill) }
+        text.letterSpacing = .02f; text.textAlign = Paint.Align.CENTER; text.textSize = 15.5f; text.color = look.ink
+        val line = o.text.take(200).replace(Regex("\\s+"), " ")
+        val room = m.width - 2 * edge - 28
+        c.drawText(if (text.measureText(line) <= room) line else line.take(text.breakText(line, true, room - 14, null)).trimEnd() + "…", x, y - 1.5f, text)
+        text.textSize = 12.5f; text.color = look.soft; c.drawText("Paste from Clipboard", x, y + 14.5f, text); text.letterSpacing = 0f
+    }
+
+    private fun drawBar(c: Canvas) {
+        offer?.let { return drawOffer(c, it) }
+        val w = slotW; val y = m.bar / 2
+        if (canPaste) {
+            val x = (3 * w + m.width) / 2 - 1
+            if (touches.values.any { it.mode == Mode.BAR && it.slot == 3 }) { fill.color = look.held; c.drawCircle(x, y, 18f, fill) }
+            icons.clipboard(c, x, y, look.soft, .82f)
+        }
+        val fix = bar.indexOfFirst { it.slot == Slot.FIX }
+        fill.color = look.line
+        for (i in 1..2) if (fix < 0 || (fix != i && fix != i - 1)) c.drawRect(i * w - .4f, y - 12, i * w + .4f, y + 12, fill)
+        // iOS puts what you typed on the left, or in the middle when there is nothing to fix.
+        bar.forEachIndexed { i, s ->
+            val x = (i + .5f) * w
+            if (s.slot == Slot.FIX && !glass) { fill.color = look.pill; c.drawRoundRect(i * w + 3, y - 18, (i + 1) * w - 3, y + 18, 18f, 18f, fill) }
+            if (touches.values.any { it.mode == Mode.BAR && it.slot == i }) { fill.color = look.held; c.drawRoundRect(i * w + 3, y - 18, (i + 1) * w - 3, y + 18, 18f, 18f, fill) }
+            text.letterSpacing = .02f // Inter Tight is made for big text.
+            label(c, if (s.slot == Slot.TYPED) "“${s.text}”" else s.text, x, y + 6, 17f, if (s.slot == Slot.FIX) look.ink else look.soft, w - 16)
+        }
+    }
+
+    private fun drawSearch(c: Canvas) {
+        fill.color = if (glass) look.veil else if (look.dark) 0xFF333336.toInt() else 0xFFD3D4DA.toInt()
+        c.drawRoundRect(12f, top + 10, full - 12, top + 46, 18f, 18f, fill)
+        icons.search(c, 30f, top + 28, look.faint, .8f)
+        val q = query!!
+        text.textAlign = Paint.Align.LEFT; text.textSize = 17f; text.color = if (q.isEmpty()) look.faint else look.ink
+        c.drawText(q.ifEmpty { "Search Emoji" }, 44f, top + 34, text)
+        val x = 45f + if (q.isEmpty()) 0f else text.measureText(q)
+        fill.color = look.blue; c.drawRect(x, top + 18, x + 2, top + 38, fill)
+        fill.color = look.faint; c.drawCircle(full - 30, top + 28, 9f, fill)
+        fill.color = look.panel; fill.strokeWidth = 1.8f; c.drawLine(full - 33, top + 25, full - 27, top + 31, fill); c.drawLine(full - 27, top + 25, full - 33, top + 31, fill)
+        text.textAlign = Paint.Align.CENTER; text.textSize = 30f; text.color = 0xFF000000.toInt()
+        c.save(); c.clipRect(0f, top + 48, full, HEAD + m.bar)
+        found.forEachIndexed { i, e -> c.drawText(e, 30f + i * 44 - foundScroll, HEAD + m.bar / 2 + 9, text) }
+        c.restore()
+    }
+
+    private fun shown(k: Key) = if (k.kind == Kind.CHAR && layer == Layer.LETTERS && lang == Lang.EN && shift != Shift.OFF) k.text.uppercase() else k.text
+
+    private fun drawKey(c: Canvas, k: Key) {
+        val s = m.scale
+        val down = touches.values.any { it.key === k && (it.mode == Mode.KEY || it.mode == Mode.HELD || it.mode == Mode.POPUP) }
+        val ink = if (trackpad) 0 else look.ink
+        if (k.strip) {
+            val color = if (k.kind == Kind.MIC && listening) look.blue else ink
+            when (k.kind) {
+                Kind.GLOBE -> icons.globe(c, k.cx, k.cy, color); Kind.EMOJI -> icons.smile(c, k.cx, k.cy, color); Kind.MIC -> icons.mic(c, k.cx, k.cy - 1.1f, color)
+                Kind.RETURN -> enterIcon(c, k, color); else -> {}
+            }
+            return
+        }
+        val strong = k.kind == Kind.RETURN && enter != Enter.RETURN
+        fill.color = if (strong) look.blue else if (down) look.held else look.key
+        if (strong && down) fill.alpha = 170
+        if (!glass) c.drawRoundRect(k.x, k.y, k.x + k.w, k.y + k.h, m.radius, m.radius, fill)
+        when (k.kind) {
+            Kind.CHAR -> {
+                val pad = layer == Layer.PAD || layer == Layer.PAD_SYMBOLS
+                val t = shown(k)
+                if (pad) { label(c, t, k.cx, k.cy + if (k.sub.isEmpty()) 9f else 4f, 25 * s, ink); if (k.sub.isNotEmpty()) label(c, k.sub, k.cx, k.cy + 16, 10f, ink) }
+                else glyph(c, t, k.cx, k.cy + .25f * s, 1f, ink)
+            }
+            Kind.SHIFT -> icons.shift(c, k.cx, k.cy, ink, shift != Shift.OFF, shift == Shift.LOCK)
+            Kind.DELETE -> icons.delete(c, k.cx, k.cy, ink)
+            Kind.LAYER -> label(c, k.text, k.cx, k.cy + 5.7f * s, 18f * s, ink, spread = .035f)
+            Kind.EMOJI -> icons.smile(c, k.cx, k.cy, ink, .76f)
+            Kind.RETURN -> enterIcon(c, k, if (strong) 0xFFFFFFFF.toInt() else ink)
+            Kind.SPACE -> if (globe && !trackpad) { text.textScaleX = .8f; label(c, if (lang == Lang.AR) "ع" else "EN", k.x + k.w - 11 * s, k.y + k.h - 6.5f * s, 13 * s, look.faint); text.textScaleX = 1f }
+            else -> {}
+        }
+    }
+
+    private fun enterIcon(c: Canvas, k: Key, color: Int) = when (enter) {
+        Enter.RETURN -> icons.enter(c, k.cx, k.cy, color)
+        Enter.SEARCH -> icons.search(c, k.cx, k.cy, color, 1f)
+        Enter.GO, Enter.NEXT -> icons.arrow(c, k.cx, k.cy, color, false)
+        Enter.SEND -> icons.arrow(c, k.cx, k.cy, color, true)
+        Enter.DONE -> icons.check(c, k.cx, k.cy, color)
+    }
+
+    /** The line a finger draws while sliding over letters: thin and faint at its tail. */
+    private fun drawTrail(c: Canvas) {
+        val line = touches.values.firstOrNull { it.mode == Mode.DRAW }?.trace ?: return
+        // The last stretch by distance, since fast screens report many more points.
+        var from = line.size; var long = 0f
+        while (from > 1 && long < 240f) { from--; long += kotlin.math.hypot(line[from][0] - line[from - 1][0], line[from][1] - line[from - 1][1]) }
+        val n = line.size - from
+        // Solid in a layer of its own, or the overlapping ends would show as dots.
+        c.saveLayerAlpha(0f, 0f, full, height / d, 190)
+        fill.style = Paint.Style.STROKE; fill.strokeCap = Paint.Cap.ROUND; fill.color = look.blue
+        for (i in from until line.size) {
+            val t = (i - from + 1f) / n
+            fill.strokeWidth = .5f + 7f * t
+            c.drawLine(line[i - 1][0], line[i - 1][1], line[i][0], line[i][1], fill)
+        }
+        fill.style = Paint.Style.FILL; c.restore()
+    }
+
+    private fun glyph(c: Canvas, t: String, x: Float, y: Float, grow: Float, color: Int) {
+        val s = m.scale * grow * if (m.compact) .88f else .98f
+        val ch = t[0]
+        val arabic = ch in '\u0600'..'\u06ff'
+        when {
+            arabic && ch.isLetter() -> label(c, t, x, y + 5.5f * s, 23 * s, color)
+            ch.isLowerCase() -> label(c, t, x, y + 6.4f * s, 24 * s, color)
+            ch.isLetter() -> label(c, t, x, y + 6.2f * s, 21.6f * s, color)
+            else -> label(c, t, x, y + 7.4f * s, 22 * s, color)
+        }
+    }
+
+    private fun drawCallout(c: Canvas, k: Key) {
+        val b = calloutBox(k)
+        if (!glass) { path.rewind(); path.addRoundRect(b, calloutRadius, calloutRadius, Path.Direction.CW); shade(c); fill.color = look.bubble; c.drawPath(path, fill) }
+        glyph(c, shown(k), b.centerX(), b.centerY() + .8f * m.scale, 1.65f, look.ink)
+    }
+    /** Since iOS 27 the pressed letter shows in a rounded square that floats over its key. Measured from a screenshot. */
+    fun calloutBox(k: Key): RectF {
+        val s = m.scale; val w = 57 * s; val b = k.y - 3.4f * s
+        val x = (k.cx - w / 2).coerceIn(3f - left, maxOf(3f - left, full - left - w - 3))
+        return RectF(x, b - 65 * s, x + w, b)
+    }
+    val calloutRadius get() = 14 * m.scale
+
+    private fun shade(c: Canvas) {
+        shadow.color = look.bubble; shadow.setShadowLayer(9f, 0f, 2f, if (look.dark) 0x66000000 else 0x38000000); c.drawPath(path, shadow)
+    }
+
+    private fun drawPopup(c: Canvas, p: Popup) {
+        path.rewind(); path.addRoundRect(p.x, p.y, p.x + p.w, p.y + 66, 24f, 24f, Path.Direction.CW)
+        if (!glass) { shade(c); fill.color = look.bubble; c.drawPath(path, fill) }
+        p.items.forEachIndexed { i, t ->
+            val x = p.x + 9 + (i + .5f) * p.cell
+            if (i == p.pick) { fill.color = if (glass) look.veil else look.pick; c.drawRoundRect(x - p.cell / 2, p.y + 9.5f, x + p.cell / 2, p.y + 56.5f, 10f, 10f, fill) }
+            when {
+                t.length > 1 && t[0] == '.' -> label(c, t, x, p.y + 39, 18f, look.ink)
+                layer == Layer.EMOJI -> label(c, t, x, p.y + 44, 29f, 0xFF000000.toInt())
+                else -> glyph(c, t, x, p.y + 33, .95f, look.ink)
+            }
+        }
+    }
+
+    private val menuItems get() = listOfNotNull("Keyboard Settings…", "English", if (globe) "العربية" else null, "Emoji", "Clipboard", "Other Keyboards…")
+    private val menuRow get() = minOf(50.3f, (HEAD + m.keysBottom - 76) / menuItems.size) // Less on low screens, so that all of it fits.
+    private val menuH get() = 10 + menuItems.size * menuRow + 62
+    private val menuY get() = m.keysBottom + 4 - menuH
+
+    private fun drawMenu(c: Canvas) {
+        path.rewind(); path.addRoundRect(4.5f, menuY, 233.5f, menuY + menuH, 24f, 24f, Path.Direction.CW)
+        if (!glass) { shade(c); fill.color = look.menu; c.drawPath(path, fill) }
+        menuItems.forEachIndexed { i, t ->
+            val y = menuY + 10 + i * menuRow
+            val on = menuPick == i || (menuPick < 0 && t == if (lang == Lang.AR) "العربية" else "English")
+            if (on) { fill.color = if (glass) look.veil else if (look.dark) 0xFF48484C.toInt() else 0xFFE9E9ED.toInt(); c.drawRoundRect(14f, y, 224f, y + menuRow - .3f, 25f, 25f, fill) }
+            text.textAlign = Paint.Align.LEFT; text.textSize = 17f; text.letterSpacing = .02f; text.color = look.ink; c.drawText(t, 31f, y + menuRow / 2 + 6, text); text.letterSpacing = 0f
+        }
+        val y = menuY + 10 + menuItems.size * menuRow + 28
+        for (i in -1..1) {
+            val x = 119f + i * 73
+            if (hand == i) { fill.color = if (glass) look.veil else if (look.dark) 0xFF48484C.toInt() else 0xFFE9E9ED.toInt(); c.drawRoundRect(x - 32, y - 20, x + 32, y + 20, 20f, 20f, fill) }
+            icons.board(c, x, y, look.ink, i)
+        }
+    }
+
+    // ---- Touch ----
+
+    private enum class Mode { KEY, HELD, POPUP, TRACKPAD, BAR, MENU, GRID, SCROLL, FOUND, DRAW, CLIP, CLIP_SCROLL, DONE }
+    private inner class Touch(val id: Int, var x: Float, var y: Float) {
+        var key: Key? = null
+        var mode = Mode.KEY
+        /** Started on 123 or shift: sliding to a key types it and goes back. */
+        var slide = false
+        var slot = -1
+        var step = 0
+        val trace = arrayListOf(floatArrayOf(x, y))
+        var clip: Clip? = null
+        var ax = 0f; var ay = 0f
+        val sx = x; val sy = y
+        var wait: Runnable? = null
+        fun later(ms: Long, block: () -> Unit) { stop(); wait = Runnable { block() }.also { timer.postDelayed(it, ms) } }
+        private var due = 0L
+        /** Like [later], but counts from when this step was due, so slow apps do not slow the rhythm. */
+        fun next(ms: Long, block: () -> Unit) { val now = SystemClock.uptimeMillis(); due = maxOf(now, (if (now - due < 200) due else now) + ms); later(due - now, block) }
+        fun stop() { wait?.let { timer.removeCallbacks(it) }; wait = null }
+    }
+    private val touches = LinkedHashMap<Int, Touch>()
+    private var shiftHeld = false; private var shiftUsed = false; private var shiftAt = -1000L
+    private var speed: VelocityTracker? = null
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        val i = e.actionIndex
+        fun x(n: Int) = e.getX(n) / d
+        fun y(n: Int) = e.getY(n) / d - HEAD
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) { speed?.recycle(); speed = VelocityTracker.obtain() }
+        speed?.addMovement(e)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> down(e.getPointerId(i), x(i), y(i))
+            MotionEvent.ACTION_MOVE -> { for (n in 0 until e.pointerCount) touches[e.getPointerId(n)]?.let { t -> if (t.mode == Mode.DRAW) for (h in 0 until e.historySize) t.trace += floatArrayOf(e.getHistoricalX(n, h) / d, e.getHistoricalY(n, h) / d - HEAD) }
+                for (n in 0 until e.pointerCount) touches[e.getPointerId(n)]?.let { t -> if (abs(t.x - x(n)) + abs(t.y - y(n)) > .1f) move(t, x(n), y(n)) } }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> touches[e.getPointerId(i)]?.let { up(it, x(i), y(i)) }
+            MotionEvent.ACTION_CANCEL -> { shiftHeld = false; reset() }
+        }
+        if (repeating && touches.values.none { it.mode == Mode.HELD && it.key?.kind == Kind.DELETE }) { repeating = false; host.deleted() }
+        invalidate()
+        return true
+    }
+
+    private fun down(id: Int, x: Float, y: Float) {
+        // The next finger finishes the key before it, so fast typing keeps its order.
+        touches.values.filter { it.mode == Mode.KEY && it.key?.kind.let { k -> k == Kind.CHAR || k == Kind.SPACE } }.forEach { finish(it); it.mode = Mode.DONE }
+        val t = Touch(id, x, y); touches[id] = t
+        if (menu) { t.mode = Mode.MENU; menuMove(x, y); return }
+        if (layer == Layer.EMOJI) return paneDown(t)
+        if (layer == Layer.CLIPS) return clipDown(t)
+        if (query != null && y < m.bar - 4) {
+            t.mode = Mode.FOUND
+            if (y < 0 && x > full - 54) { t.mode = Mode.DONE; host.click(Click.MODIFIER); search(null) }
+            return
+        }
+        if (hand != 0 && (x < left || x > left + m.width)) { t.mode = Mode.DONE; host.click(Click.MODIFIER); host.hand(0); return }
+        val k = board.at(x - left, y)
+        if (k == null) {
+            if (y in 0f..m.bar) { t.mode = Mode.BAR; t.slot = ((x - left) / slotW).toInt().coerceIn(0, if (canPaste) 3 else 2)
+                if (offer != null || t.slot == 3) t.later(450) { if (t.mode == Mode.BAR) { t.mode = Mode.DONE; host.click(Click.MODIFIER); show(Layer.CLIPS) } } } else t.mode = Mode.DONE
+            return
+        }
+        t.key = k
+        when (k.kind) {
+            Kind.CHAR -> { host.click(Click.KEY); hold(t) }
+            Kind.SPACE -> { host.click(Click.SPACE); if (query == null) t.later(450) { t.mode = Mode.TRACKPAD; t.ax = t.x; t.ay = t.y; invalidate() } }
+            Kind.RETURN, Kind.MIC, Kind.EMOJI -> { host.click(if (k.kind == Kind.RETURN) Click.RETURN else Click.MODIFIER); if (k.strip && k.kind == Kind.EMOJI) t.later(400) { openMenu(t) } }
+            Kind.GLOBE -> { host.click(Click.MODIFIER); t.later(400) { openMenu(t) } }
+            Kind.DELETE -> { host.click(Click.DELETE); erase(0); t.mode = Mode.HELD; t.later(300) { repeat(t) } }
+            Kind.LAYER -> { host.click(Click.MODIFIER); show(k.to); t.key = board.at(x - left, y); t.slide = true; t.mode = Mode.HELD }
+            Kind.SHIFT -> {
+                host.click(Click.MODIFIER)
+                val now = SystemClock.uptimeMillis()
+                shift = if (now - shiftAt < 320 && shift != Shift.LOCK) Shift.LOCK else if (shift == Shift.OFF) Shift.ON else Shift.OFF
+                shiftAt = if (shift == Shift.LOCK) -1000L else now
+                shiftHeld = true; shiftUsed = false; t.slide = true; t.mode = Mode.HELD
+            }
+        }
+    }
+
+    private fun erase(step: Int) { val q = query; if (q != null) search(q.dropLast(1)) else host.delete(step) }
+    private var repeating = false
+    /** Holding delete: letters, soon faster, then whole words. */
+    private fun repeat(t: Touch) { repeating = true; t.step++; host.click(Click.DELETE); erase(t.step); t.next(if (t.step > WORDS) 95 else if (t.step > 6) 40 else 60) { repeat(t) } }
+
+    private fun hold(t: Touch) {
+        val k = t.key ?: return
+        t.later(420) {
+            val more = Layouts.more(shown(k), field)
+            if (more.isNotEmpty() && query == null) { open(t, more, more.indexOf(shown(k)).coerceAtLeast(0), left + k.cx, k.y) }
+        }
+    }
+    private fun open(t: Touch, items: List<String>, pick: Int, cx: Float, keyTop: Float) {
+        val cell = minOf(36.8f, (full - 24) / items.size)
+        val w = items.size * cell + 18
+        val x = (cx - 9 - (pick + .5f) * cell).coerceIn(3f, maxOf(3f, full - w - 3))
+        popup = Popup(items, x, keyTop - 69, cell, pick); t.mode = Mode.POPUP; invalidate()
+    }
+    private fun openMenu(t: Touch) { menu = true; menuPick = -1; t.mode = Mode.MENU; t.key = null; host.resized(); invalidate() }
+
+    private fun move(t: Touch, x: Float, y: Float) {
+        val dx = x - t.x; t.x = x; t.y = y
+        when (t.mode) {
+            Mode.KEY, Mode.HELD -> {
+                val k = board.at(x - left, y); val old = t.key
+                if (slide && !t.slide && t.mode == Mode.KEY && old?.kind == Kind.CHAR && layer == Layer.LETTERS && query == null) {
+                    t.trace += floatArrayOf(x, y)
+                    // Far enough from where it started to be a drawing and not a sloppy tap.
+                    if (kotlin.math.hypot(x - t.sx, y - t.sy) > 30 * m.scale) { t.stop(); t.mode = Mode.DRAW; t.key = null; return }
+                }
+                if (k === old) return
+                if (old?.kind == Kind.DELETE) { t.stop(); return }
+                if (t.slide || (old?.kind == Kind.CHAR && k?.kind == Kind.CHAR)) {
+                    t.key = k; t.stop(); t.mode = if (k?.kind == Kind.CHAR) Mode.KEY else Mode.HELD
+                    if (k?.kind == Kind.CHAR) hold(t)
+                }
+            }
+            Mode.POPUP -> popup?.let { p -> p.pick = ((x - p.x - 9) / p.cell).toInt().coerceIn(0, p.items.size - 1) }
+            Mode.TRACKPAD -> {
+                val sx = ((x - t.ax) / 8.5f).toInt(); val sy = ((y - t.ay) / 24f).toInt()
+                if (sx != 0 || sy != 0) { t.ax += sx * 8.5f; t.ay += sy * 24f; host.cursor(sx, sy) }
+            }
+            Mode.BAR -> if (y < -20 || y > m.bar + 20) t.mode = Mode.DONE
+            Mode.MENU -> menuMove(x, y)
+            Mode.GRID -> if (abs(x - t.sx) > 7) { t.stop(); pane.pressed = null; t.mode = Mode.SCROLL }
+            Mode.SCROLL -> pane.move(-dx)
+            Mode.DRAW -> t.trace += floatArrayOf(x, y)
+            Mode.CLIP -> if (abs(y - t.sy) > 7) { t.mode = Mode.CLIP_SCROLL; t.ay = y }
+            Mode.CLIP_SCROLL -> { clipPane.move(t.ay - y); t.ay = y }
+            Mode.FOUND -> foundScroll = (foundScroll - dx).coerceIn(0f, maxOf(0f, found.size * 44f + 16 - full))
+            Mode.DONE -> {}
+        }
+    }
+
+    private fun up(t: Touch, x: Float, y: Float) {
+        t.x = x; t.y = y; t.stop(); touches.remove(t.id)
+        when (t.mode) {
+            Mode.KEY, Mode.HELD, Mode.POPUP -> finish(t)
+            Mode.BAR -> if (offer != null) { host.click(Click.MODIFIER); host.paste(offer!!) } else if (t.slot == 3) { host.click(Click.MODIFIER); host.pasteLast() } else if (bar.size > t.slot) { host.click(Click.MODIFIER); host.suggestion(t.slot) }
+            Mode.MENU -> menuUp(x, y)
+            Mode.GRID -> { pane.pressed?.let { host.click(Click.KEY); host.emoji(it.text) }; pane.pressed = null }
+            Mode.SCROLL -> { speed?.computeCurrentVelocity(1000); pane.fling((speed?.xVelocity ?: 0f) / d) }
+            Mode.DRAW -> {
+                val keys = board.keys.filter { it.kind == Kind.CHAR && it.row < 3 && it.text[0].isLetter() }
+                host.drawn(t.trace, keys.associate { it.text[0] to floatArrayOf(it.cx + left, it.cy) }, keys[1].cx - keys[0].cx)
+                if (shift == Shift.ON) shift = Shift.OFF
+            }
+            Mode.CLIP -> t.clip?.let { c ->
+                host.click(Click.KEY)
+                when (clipPane.part(x)) { 1 -> host.pin(c); 2 -> host.dropClip(c); else -> { host.paste(c); show(home()) } }
+                clipsChanged()
+            }
+            Mode.CLIP_SCROLL -> { speed?.computeCurrentVelocity(1000); clipPane.fling((speed?.yVelocity ?: 0f) / d) }
+            Mode.FOUND -> if (abs(x - t.sx) < 8 && y > 0) found.getOrNull(((x + foundScroll - 8) / 44).toInt())?.let { host.click(Click.KEY); host.emoji(it) }
+            else -> {}
+        }
+        if (touches.values.none { it.slide }) shiftHeld = false
+    }
+
+    private fun finish(t: Touch) {
+        t.stop()
+        val k = t.key
+        if (t.mode == Mode.POPUP) { val p = popup; popup = null; if (p != null) { if (layer == Layer.EMOJI) host.emoji(p.items[p.pick]) else type(p.items[p.pick], t) }; return }
+        if (k == null) return
+        when (k.kind) {
+            Kind.CHAR -> { type(shown(k), t); if (preview && layer != Layer.PAD) { lingering = k; timer.postDelayed({ if (lingering === k) { lingering = null; invalidate() } }, 60) } }
+            Kind.SPACE -> { val q = query; if (q != null) search("$q ") else host.space(); if (layer == Layer.NUMBERS || layer == Layer.SYMBOLS) show(Layer.LETTERS) }
+            Kind.RETURN -> if (query != null) found.firstOrNull()?.let { host.emoji(it) } else { host.enter(); if (layer == Layer.NUMBERS || layer == Layer.SYMBOLS) show(Layer.LETTERS) }
+            Kind.EMOJI -> show(Layer.EMOJI)
+            Kind.MIC -> host.mic()
+            Kind.GLOBE -> host.language(if (lang == Lang.EN) Lang.AR else Lang.EN)
+            Kind.SHIFT -> { shiftHeld = false; if (shiftUsed && shift == Shift.ON) shift = Shift.OFF }
+            else -> {}
+        }
+    }
+
+    private fun type(s: String, t: Touch) {
+        val q = query
+        if (shiftHeld) shiftUsed = true
+        if (shift == Shift.ON && !(shiftHeld && !t.slide)) shift = Shift.OFF
+        if (q != null) search(q + s) else host.text(s)
+        if (t.slide && (layer == Layer.NUMBERS || layer == Layer.SYMBOLS)) show(Layer.LETTERS)
+        else if (s == "'" && layer == Layer.NUMBERS && lang == Lang.EN) show(Layer.LETTERS)
+    }
+
+    private fun menuMove(x: Float, y: Float) {
+        val i = ((y - menuY - 10) / menuRow).let { if (it < 0 || y > menuY + menuH) -1 else it.toInt().coerceAtMost(menuItems.size) }
+        menuPick = if (x in 4f..234f && i in 0..menuItems.size) i else -1
+    }
+    private fun menuUp(x: Float, y: Float) {
+        val pick = menuPick
+        val onGlobe = y > m.keysBottom && x < 90 * m.scale
+        if (pick < 0 && onGlobe && !menuTouched) { menuTouched = true; return } // Let go right away: stay open for a tap.
+        menu = false; menuTouched = false; menuPick = -1; host.resized()
+        if (pick < 0) return
+        host.click(Click.MODIFIER)
+        when (menuItems.getOrNull(pick)) {
+            "Keyboard Settings…" -> host.settings()
+            "English" -> host.language(Lang.EN)
+            "العربية" -> host.language(Lang.AR)
+            "Emoji" -> show(Layer.EMOJI)
+            "Clipboard" -> show(Layer.CLIPS)
+            "Other Keyboards…" -> host.otherKeyboards()
+            null -> host.hand(if (x < 82) -1 else if (x > 156) 1 else 0)
+        }
+    }
+    private var menuTouched = false
+
+    private fun clipDown(t: Touch) {
+        clipPane.stop(); t.mode = Mode.DONE
+        when (clipPane.hit(t.x, t.y)) {
+            ClipPane.Hit.ABC -> { host.click(Click.MODIFIER); show(home()) }
+            ClipPane.Hit.DELETE -> { host.click(Click.DELETE); host.delete(0); t.mode = Mode.HELD; t.key = board.keys.first { it.kind == Kind.DELETE }; t.later(300) { repeat(t) } }
+            ClipPane.Hit.CLEAR -> { host.click(Click.MODIFIER); host.dropClip(null); clipsChanged() }
+            ClipPane.Hit.LIST -> { t.clip = clipPane.at(t.y); t.mode = Mode.CLIP }
+            ClipPane.Hit.NONE -> {}
+        }
+    }
+
+    private fun paneDown(t: Touch) {
+        pane.stop(); t.mode = Mode.DONE
+        when (pane.hit(t.x, t.y)) {
+            EmojiPane.Hit.SEARCH -> { host.click(Click.MODIFIER); show(Layer.LETTERS); search("") }
+            EmojiPane.Hit.ABC -> { host.click(Click.MODIFIER); show(home()) }
+            EmojiPane.Hit.DELETE -> { host.click(Click.DELETE); host.delete(0); t.mode = Mode.HELD; t.key = board.keys.first { it.kind == Kind.DELETE }; t.later(300) { repeat(t) } }
+            EmojiPane.Hit.GROUPS -> pane.group(t.x)
+            EmojiPane.Hit.GRID -> {
+                t.mode = Mode.GRID
+                pane.emoji(t.x, t.y)?.let { (e, cx, top) ->
+                    pane.pressed = e
+                    if (e.tones.isNotEmpty()) t.later(420) { pane.pressed = null; open(t, listOf(e.text) + e.tones, 0, cx, top) }
+                }
+            }
+            EmojiPane.Hit.NONE -> {}
+        }
+    }
+
+    override fun onDetachedFromWindow() { super.onDetachedFromWindow(); reset() }
+}

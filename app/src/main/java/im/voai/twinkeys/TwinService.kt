@@ -1,0 +1,268 @@
+package im.voai.twinkeys
+
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Region
+import android.inputmethodservice.InputMethodService
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
+import android.view.KeyEvent
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.inputmethod.CursorAnchorInfo
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
+import android.widget.Toast
+import java.io.File
+import java.util.concurrent.Executors
+
+class TwinService : InputMethodService(), Host {
+    private lateinit var settings: Settings
+    private lateinit var sounds: Sounds
+    private lateinit var learned: Learned
+    private lateinit var typist: Typist
+    private lateinit var dictation: Dictation
+    private lateinit var clips: ClipStore
+    private var view: BoardView? = null
+    private val work = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private val lists = HashMap<Lang, Words>()
+    @Volatile private var turn = 0
+    private var forgot = 0
+    private var started = false
+    private var owner: ImeOwner? = null
+    private var glass: Glass? = null
+    private var blur: BehindBlur? = null
+    private var capital: Boolean? = null
+    // The grey ending of a word: what was typed, the rest, where the app says its cursor is, and where it should be by now.
+    private var ending: Pair<String, String>? = null
+    private var anchor: CursorAnchorInfo? = null
+    private var cursorAt = -2
+
+    override fun onCreate() {
+        super.onCreate()
+        settings = Settings(this); sounds = Sounds(this, settings); learned = Learned(File(filesDir, "learned.txt"))
+        typist = Typist(settings, learned) { currentInputConnection }
+        clips = ClipStore(this, settings).also { it.changed = { view?.clipsChanged(); if (started) { view?.offer = clips.fresh; canPaste() } } }
+        dictation = Dictation(this, { currentInputConnection }) { on, message ->
+            view?.listening = on
+            if (message != null) Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        }
+        forgot = settings.store.getInt("forget", 0)
+        work.execute { EmojiData.load(this) }
+        loadWords(settings.lang)
+    }
+
+    private fun loadWords(lang: Lang) {
+        typist.lang = lang; typist.words = lists[lang]
+        if (lists[lang] == null) work.execute {
+            val w = Words(assets.open(if (lang == Lang.AR) "ar.txt" else "en.txt"), lang)
+            main.post { lists[lang] = w; if (typist.lang == lang) { typist.words = w; refresh() } }
+        }
+    }
+
+    override fun onCreateInputView(): View {
+        val v = BoardView(this, this); view = v; started = false
+        window.window?.let { w ->
+            w.setDecorFitsSystemWindows(false); w.isNavigationBarContrastEnforced = false
+            @Suppress("DEPRECATION") w.navigationBarColor = 0
+        }
+        return FrameLayout(this).apply {
+            clipChildren = false
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                val o = owner ?: ImeOwner().also { owner = it }
+                // Compose looks for these on the top view of the window.
+                window.window?.decorView?.let { o.attach(it) }; o.attach(this)
+                glass = Glass(this@TwinService, v).also { addView(it.view, FrameLayout.LayoutParams(-1, -2)) }
+                if (blur == null) blur = window.window?.let { w -> BehindBlur(w, { view?.panelTopPx ?: 0 }) { live -> glass?.let { if (it.live != live) it.live = live } } }
+            }
+            addView(v, FrameLayout.LayoutParams(-1, -2))
+            setOnApplyWindowInsetsListener { f, i ->
+                val n = i.getInsets(WindowInsets.Type.navigationBars())
+                f.setPadding(n.left, 0, n.right, 0)
+                val dp = resources.displayMetrics.density; val bar = WindowInsets.Type.captionBar()
+                v.navigation = roomBelow(android.os.Build.VERSION.SDK_INT, i.getInsetsIgnoringVisibility(bar).bottom / dp, i.isVisible(bar),
+                    i.getInsets(WindowInsets.Type.tappableElement()).bottom / dp, n.bottom / dp)
+                i
+            }
+        }
+    }
+
+    override fun onEvaluateFullscreenMode() = false
+
+    override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        val v = view ?: return
+        // Apps restart the keyboard whenever they change the text themselves, such as a chat after sending.
+        // Keep the page, caps lock and any finger that is down.
+        if (restarting && started && v.field == fieldOf(info.inputType) && v.lang == settings.lang && v.hand == settings.hand && v.globe == settings.on(Settings.ARABIC)) {
+            window.window?.insetsController?.hide(WindowInsets.Type.captionBar()); typist.start(info, true); v.enter = typist.enterKind(); val offer = v.offer; refresh(); v.offer = offer; cursorAt = info.initialSelStart; watchCursor(); return
+        }
+        started = true; capital = null
+        dictation.stop(); sounds.refresh(); sounds.wake()
+        settings.store.getInt("forget", 0).let { if (it != forgot) { forgot = it; learned.forget() } }
+        val dark = when (settings.theme) { "light" -> false; "dark" -> true; else -> resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES }
+        v.look = Look(dark); v.preview = settings.on(Settings.PREVIEW)
+        val light = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        window.window?.insetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
+        glass?.let { g ->
+            g.show(settings.on(Settings.GLASS)); blur?.on = settings.on(Settings.GLASS)
+        }
+        // Hides the arrow and keyboard buttons that Android draws over a keyboard (Android 14 and newer).
+        window.window?.insetsController?.hide(WindowInsets.Type.captionBar())
+        v.low = settings.on(Settings.SHORT); clips.look()
+        typist.start(info); loadWords(settings.lang)
+        v.slide = settings.on(Settings.SLIDE) && typist.wordy
+        v.setup(settings.lang, fieldOf(info.inputType), settings.on(Settings.ARABIC), typist.enterKind(), settings.hand)
+        val offer = clips.fresh
+        v.unlockShift(); v.bar = emptyList(); refresh(); cursorAt = info.initialSelStart; watchCursor()
+        v.offer = offer; canPaste() // Typing puts the suggestions back.
+    }
+    private fun canPaste() { view?.canPaste = settings.on(Settings.PASTE) && clips.any }
+
+    private fun fieldOf(type: Int): Field = when (type and InputType.TYPE_MASK_CLASS) {
+        InputType.TYPE_CLASS_PHONE -> Field.PHONE
+        InputType.TYPE_CLASS_NUMBER -> if (type and InputType.TYPE_NUMBER_FLAG_DECIMAL != 0) Field.DECIMAL else Field.NUMBER
+        InputType.TYPE_CLASS_DATETIME -> Field.TEXT
+        InputType.TYPE_CLASS_TEXT -> when (type and InputType.TYPE_MASK_VARIATION) {
+            InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS -> Field.EMAIL
+            InputType.TYPE_TEXT_VARIATION_URI -> Field.URL
+            else -> Field.TEXT
+        }
+        else -> Field.TEXT
+    }
+
+    override fun onUpdateCursorAnchorInfo(info: CursorAnchorInfo) { anchor = info; placeGhost() }
+    private fun watchCursor() {
+        anchor = null
+        if (!settings.on(Settings.INLINE) || !typist.wordy) return
+        val c = currentInputConnection ?: return
+        val mode = InputConnection.CURSOR_UPDATE_MONITOR or InputConnection.CURSOR_UPDATE_IMMEDIATE
+        val sdk = android.os.Build.VERSION.SDK_INT
+        val more = sdk >= 33 && c.requestCursorUpdates(mode, InputConnection.CURSOR_UPDATE_FILTER_INSERTION_MARKER or InputConnection.CURSOR_UPDATE_FILTER_EDITOR_BOUNDS or
+            if (sdk >= 34) InputConnection.CURSOR_UPDATE_FILTER_TEXT_APPEARANCE else 0)
+        if (!more) c.requestCursorUpdates(mode)
+    }
+    private fun placeGhost() {
+        val v = view ?: return
+        val e = ending; val a = anchor
+        if (e == null || a == null) { v.ghost = null; return }
+        val at = IntArray(2); v.getLocationOnScreen(at)
+        v.ghost = Ghost.place(a, cursorAt, e.first, e.second, at[0], at[1], v.width, v.panelTopPx, resources.displayMetrics.density)
+    }
+
+    override fun onFinishInputView(finishing: Boolean) {
+        super.onFinishInputView(finishing); started = false; erasing = false; ending = null; anchor = null; view?.ghost = null
+        dictation.stop(); view?.reset(); work.execute { learned.save() }
+    }
+    override fun onDestroy() { owner?.close(); clips.close(); dictation.stop(); sounds.close(); work.shutdown(); super.onDestroy() }
+
+    override fun onUpdateSelection(os: Int, oe: Int, s: Int, e: Int, cs: Int, ce: Int) { super.onUpdateSelection(os, oe, s, e, cs, ce); cursorAt = if (s == e) s else -2; if (!erasing) refresh(late = true) }
+
+    override fun onComputeInsets(out: Insets) {
+        super.onComputeInsets(out)
+        val v = view ?: return
+        if (!v.isShown) return
+        val at = IntArray(2); v.getLocationInWindow(at)
+        val top = at[1] + v.panelTopPx
+        out.contentTopInsets = top; out.visibleTopInsets = top
+        out.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+        out.touchableRegion.set(Region(at[0], if (v.menuOpen) at[1] else top, at[0] + v.width, at[1] + v.height))
+    }
+
+    /** Brings capitals and suggestions up to date with the text. The searching happens off the main thread. */
+    private fun refresh(late: Boolean = false) {
+        val v = view ?: return
+        // News of an earlier key can arrive after a tap on shift, and must not undo it.
+        typist.capital().let { if (!late || it != capital) v.autoShift(it); capital = it }
+        if (!late) v.offer = null
+        val mine = ++turn
+        ending = null; if (!late) cursorAt = -2; placeGhost()
+        val s = if (settings.on(Settings.PREDICT) || settings.on(Settings.CORRECT)) typist.spot() else null
+        if (s == null) { v.bar = emptyList(); return }
+        work.execute {
+            if (mine != turn) return@execute
+            val bar = typist.suggest(s); val rest = if (settings.on(Settings.INLINE)) typist.ending(s, bar) else null
+            main.post { if (mine == turn) { typist.remember(s, bar); v.bar = if (settings.on(Settings.PREDICT)) bar else emptyList(); if (rest != null && typist.atEnd()) { ending = s.typed to rest; placeGhost() } } }
+        }
+    }
+
+    // ---- From the keyboard ----
+
+    override fun click(kind: Click) = sounds.play(kind)
+    override fun text(s: String) { dictation.stop(); typist.text(s); refresh() }
+    override fun space() { dictation.stop(); val e = ending; if (e == null || view?.ghostShown != true || !typist.accept(e.first, e.second)) typist.space(); refresh() }
+    override fun enter() { dictation.stop(); typist.enter(); refresh() }
+    private var erasing = false
+    override fun delete(step: Int) {
+        if (step == 0) dictation.stop()
+        typist.delete(step)
+        // Suggestions wait until the key is let go. Working them out for every letter would slow it down.
+        if (step == 0) refresh() else if (!erasing) { erasing = true; turn++; ending = null; placeGhost(); view?.bar = emptyList() }
+    }
+    override fun deleted() { erasing = false; refresh(late = true) }
+    override fun suggestion(index: Int) { view?.bar?.getOrNull(index)?.let { typist.pick(it); refresh() } }
+    override fun emoji(s: String) { view?.offer = null; typist.emoji(s); settings.recent = (listOf(s) + settings.recent).distinct().take(30) }
+    override fun drawn(line: List<FloatArray>, keys: Map<Char, FloatArray>, key: Float) {
+        val w = typist.words ?: return
+        val v = view ?: return
+        dictation.stop()
+        val guesses = Swipe.guess(w, line, keys, key, 4)
+        if (guesses.isNotEmpty()) { typist.draw(guesses, v.shift); refresh() }
+    }
+    override fun clips() = clips.list()
+    override fun paste(c: Clip) { dictation.stop(); clips.used(); typist.emoji(c.text); refresh() }
+    override fun pasteLast() {
+        dictation.stop(); val t = clips.now(); clips.used()
+        // A picture is for the app itself to paste, if it can.
+        if (t.isNullOrEmpty()) currentInputConnection?.performContextMenuAction(android.R.id.paste) else typist.emoji(t)
+        refresh()
+    }
+    override fun pin(c: Clip) = clips.pin(c)
+    override fun dropClip(c: Clip?) { if (c == null) clips.clear() else clips.remove(c) }
+    override fun recentEmoji() = settings.recent
+    override fun resized() { view?.requestLayout() }
+    override fun language(lang: Lang) { settings.lang = lang; loadWords(lang); view?.let { it.setup(lang, it.field, it.globe, it.enter, it.hand) }; refresh() }
+    override fun hand(side: Int) { settings.hand = side; view?.let { it.setup(it.lang, it.field, it.globe, it.enter, side) }; refresh() }
+    override fun settings() { requestHideSelf(0); startActivity(Intent(this, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    override fun otherKeyboards() { getSystemService(InputMethodManager::class.java).showInputMethodPicker() }
+
+    override fun cursor(dx: Int, dy: Int) {
+        val c = currentInputConnection ?: return
+        // Arrow keys would jump out of the field at its ends, so check that there is text to move over.
+        repeat(minOf(kotlin.math.abs(dx), 12)) {
+            // Right to left: sliding right goes back in the text.
+            val step = dx > 0
+            val room = if (step == (typist.lang == Lang.EN)) c.getTextAfterCursor(1, 0) else c.getTextBeforeCursor(1, 0)
+            if (!room.isNullOrEmpty()) typist.press(if (step) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT)
+        }
+        repeat(minOf(kotlin.math.abs(dy), 4)) {
+            val room = if (dy > 0) c.getTextAfterCursor(1, 0) else c.getTextBeforeCursor(1, 0)
+            if (!room.isNullOrEmpty()) typist.press(if (dy > 0) KeyEvent.KEYCODE_DPAD_DOWN else KeyEvent.KEYCODE_DPAD_UP)
+        }
+    }
+
+    override fun mic() {
+        if (dictation.on) return dictation.stop()
+        if (dictation.possible() && dictation.allowed()) return dictation.start(typist.lang)
+        // Otherwise use a voice keyboard, if the phone has one.
+        val imm = getSystemService(InputMethodManager::class.java)
+        for (im in imm.enabledInputMethodList) for (sub in imm.getEnabledInputMethodSubtypeList(im, true)) if (sub.mode == "voice") { switchInputMethod(im.id, sub); return }
+        if (!dictation.allowed()) { Toast.makeText(this, "Allow the microphone to dictate", Toast.LENGTH_LONG).show(); settings() }
+        else Toast.makeText(this, "This phone has no speech service", Toast.LENGTH_LONG).show()
+    }
+}
+
+/**
+ * Space to leave under our own icons for buttons the system may draw there, in dp.
+ * [caption] is the height of the button bar Android draws over keyboards, and [shown] tells if it is still there after we asked to hide it.
+ */
+internal fun roomBelow(sdk: Int, caption: Float, shown: Boolean, tappable: Float, navigation: Float) = when {
+    sdk >= 34 && caption > 0 && !shown -> tappable // Hidden. The gesture line alone needs no room.
+    caption > 0 || tappable > 0 -> maxOf(caption, tappable, navigation)
+    else -> maxOf(48f, navigation) // The phone does not say, so its buttons may well be there.
+}

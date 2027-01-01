@@ -1,0 +1,393 @@
+package im.voai.twinkeys
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Looper
+import android.os.SystemClock
+import android.text.InputType
+import android.view.MotionEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/** Types on the real keyboard view into a real text field, by touch. Also draws previews/. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w393dp-h852dp-xxhdpi")
+class BoardTest {
+    private lateinit var view: BoardView
+    private lateinit var edit: EditText
+    private lateinit var typist: Typist
+    private lateinit var settings: Settings
+    private val clicks = ArrayList<Click>()
+    private val clipList = arrayListOf(Clip("See you at 7 by the old gate", 0, true), Clip("https://example.com/a/very/long/address/that/does/not/fit", 0, false), Clip("مرحبا كيف حالك", 0, false))
+    private val d = 3f
+
+    private inner class Fake : Host {
+        override fun click(kind: Click) { clicks += kind }
+        override fun text(s: String) { typist.text(s); after() }
+        override fun space() { typist.space(); after() }
+        override fun enter() { typist.enter(); after() }
+        override fun delete(step: Int) { typist.delete(step); after() }
+        override fun suggestion(index: Int) { typist.pick(view.bar[index]); after() }
+        override fun cursor(dx: Int, dy: Int) { edit.setSelection((edit.selectionStart + dx).coerceIn(0, edit.length())) }
+        override fun emoji(s: String) { typist.emoji(s); after() }
+        override fun language(lang: Lang) { typist.lang = lang; typist.words = if (lang == Lang.AR) ar else en; view.setup(lang, view.field, view.globe, view.enter, view.hand); after() }
+        override fun hand(side: Int) { view.setup(view.lang, view.field, view.globe, view.enter, side); after() }
+        override fun mic() {}
+        override fun settings() {}
+        override fun otherKeyboards() {}
+        override fun recentEmoji() = settings.recent
+        override fun drawn(line: List<FloatArray>, keys: Map<Char, FloatArray>, key: Float) { val g = Swipe.guess(typist.words!!, line, keys, key, 4); if (g.isNotEmpty()) typist.draw(g, view.shift); after() }
+        override fun deleted() { after() }
+        override fun clips() = clipList.toList()
+        override fun paste(c: Clip) { typist.emoji(c.text); after() }
+        override fun pasteLast() { typist.emoji("last"); after() }
+        override fun pin(c: Clip) { c.pinned = !c.pinned }
+        override fun dropClip(c: Clip?) { if (c == null) clipList.removeAll { !it.pinned } else clipList.remove(c) }
+        override fun resized() { if (::view.isInitialized) layout() }
+    }
+    private fun after() { view.autoShift(typist.capital()); view.bar = typist.spot()?.let { s -> typist.suggest(s).also { typist.remember(s, it) } } ?: emptyList() }
+
+    companion object {
+        private val assets = File("src/main/assets")
+        val en by lazy { Words(File(assets, "en.txt").inputStream(), Lang.EN) }
+        val ar by lazy { Words(File(assets, "ar.txt").inputStream(), Lang.AR) }
+    }
+
+    @Before fun start() {
+        val a = Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
+        settings = Settings(a); edit = EditText(a); a.setContentView(edit); edit.requestFocus()
+        view = BoardView(a, Fake()); field(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
+    }
+    private fun field(type: Int, action: Int = 0, kind: Field = Field.TEXT, globe: Boolean = true) {
+        edit.setText(""); edit.inputType = type
+        val info = EditorInfo().apply { inputType = type; imeOptions = action }
+        val c = edit.onCreateInputConnection(EditorInfo())!!
+        typist = Typist(settings, Learned(File.createTempFile("learned", ".txt"))) { c }
+        typist.words = en; typist.start(info)
+        view.setup(Lang.EN, kind, globe, typist.enterKind(), 0); view.unlockShift(); layout(); after()
+    }
+    private fun layout() { view.measure(View.MeasureSpec.makeMeasureSpec((393 * d).toInt(), View.MeasureSpec.EXACTLY), 0); view.layout(0, 0, view.measuredWidth, view.measuredHeight) }
+
+    private var downAt = 0L
+    private fun send(action: Int, vararg at: Triple<Int, Float, Float>) {
+        if (action == MotionEvent.ACTION_DOWN) downAt = SystemClock.uptimeMillis()
+        val p = at.map { MotionEvent.PointerProperties().apply { id = it.first } }.toTypedArray()
+        val c = at.map { MotionEvent.PointerCoords().apply { x = it.second * d; y = (it.third + BoardView.HEAD) * d } }.toTypedArray()
+        view.dispatchTouchEvent(MotionEvent.obtain(downAt, SystemClock.uptimeMillis(), action, at.size, p, c, 0, 0, 1f, 1f, 0, 0, 0, 0))
+    }
+    private fun pause(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS)
+    private fun find(what: String) = view.board.keys.first { it.text == what || (it.kind.name == what) }
+    private fun at(what: String, id: Int = 0) = find(what).let { Triple(id, it.cx, it.cy) }
+    private fun tap(what: String) { val k = at(what); send(MotionEvent.ACTION_DOWN, k); send(MotionEvent.ACTION_UP, k); pause(150) }
+    private fun type(s: String) = s.forEach { tap(if (it == ' ') "SPACE" else it.toString()); if (it == ' ') pause(1000) }
+    private val got get() = edit.text.toString()
+
+    private fun shot(name: String) {
+        layout(); val b = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888); val c = Canvas(b)
+        c.drawColor(if (view.look.dark) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()); view.draw(c)
+        File("../previews").mkdirs(); File("../previews/$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test fun `types with capitals and period shortcut`() {
+        type("hello there"); assertEquals("Hello there", got)
+        tap("SPACE"); tap("SPACE"); type("ok"); assertEquals("Hello there. Ok", got)
+        assertTrue(Click.KEY in clicks && Click.SPACE in clicks)
+    }
+    @Test fun `corrects and takes it back`() {
+        type("i dont know teh "); assertEquals("I don’t know the ", got)
+        tap("DELETE"); assertEquals("I don’t know teh", got)
+        tap("SPACE"); assertEquals("I don’t know teh ", got)
+    }
+    @Test fun `corrections are sensible`() {
+        val l = Learned(File.createTempFile("learned", ".txt"))
+        fun fix(w: String) = Suggest.bar(en, l, Lang.EN, "", w, false, true, emptySet()).firstOrNull { it.slot == Slot.FIX }?.text ?: w
+        val t = System.nanoTime()
+        val r = mapOf("teh" to "the", "wierd" to "weird", "definately" to "definitely", "becuase" to "because", "tomorow" to "tomorrow", "recieve" to "receive", "helo" to "hello", "thsi" to "this",
+            "monday" to "Monday", "cafe" to "cafe", "hello" to "hello", "will" to "will", "Teh" to "The", "im" to "I'm", "wont" to "won't", "hapy" to "happy", "gppd" to "good", "zorbik" to "zorbik", "lol" to "lol", "ok" to "ok")
+        val bad = r.filter { fix(it.key) != it.value }.map { "${it.key}->${fix(it.key)} not ${it.value}" }
+        println("average ms per word: ${(System.nanoTime() - t) / 1e6 / r.size}"); println("wrong: $bad")
+        assertTrue(bad.toString(), bad.size <= 2)
+    }
+    @Test fun `fast fingers keep their order`() {
+        send(MotionEvent.ACTION_DOWN, at("w"))
+        send(MotionEvent.ACTION_POINTER_DOWN or (1 shl 8), at("w"), at("e", 1))
+        send(MotionEvent.ACTION_POINTER_UP, at("w"), at("e", 1))
+        send(MotionEvent.ACTION_UP, at("e", 1)); assertEquals("We", got)
+    }
+    @Test fun `shift, caps lock and held shift`() {
+        tap("a"); tap("SHIFT"); tap("b"); tap("c"); assertEquals("ABc", got)
+        send(MotionEvent.ACTION_DOWN, at("SHIFT")); send(MotionEvent.ACTION_UP, at("SHIFT")); send(MotionEvent.ACTION_DOWN, at("SHIFT")); send(MotionEvent.ACTION_UP, at("SHIFT"))
+        assertEquals(Shift.LOCK, view.shift); tap("d"); tap("e"); tap("SHIFT"); tap("f"); assertEquals("ABcDEf", got)
+        pause(500)
+        send(MotionEvent.ACTION_DOWN, at("SHIFT")); val s = at("SHIFT"); val g = at("g", 1)
+        for (i in 1..2) { send(MotionEvent.ACTION_POINTER_DOWN or (1 shl 8), s, g); send(MotionEvent.ACTION_POINTER_UP or (1 shl 8), s, g) }
+        send(MotionEvent.ACTION_UP, s); tap("h"); assertEquals("ABcDEfGGh", got)
+    }
+    @Test fun `numbers go back to letters`() {
+        tap("123"); tap("5"); assertEquals(Layer.NUMBERS, view.layer); tap("SPACE"); assertEquals(Layer.LETTERS, view.layer); assertEquals("5 ", got)
+        send(MotionEvent.ACTION_DOWN, at("123")); val seven = at("7"); send(MotionEvent.ACTION_MOVE, seven); send(MotionEvent.ACTION_UP, seven)
+        assertEquals("5 7", got); assertEquals(Layer.LETTERS, view.layer)
+    }
+    @Test fun `holding e gives accents, delete repeats, whole emoji go`() {
+        tap("a"); tap("a")
+        send(MotionEvent.ACTION_DOWN, at("e")); pause(500); shot("hold")
+        send(MotionEvent.ACTION_MOVE, Triple(0, 66f, 16f)); send(MotionEvent.ACTION_UP, Triple(0, 66f, 16f)); assertEquals("Aaé", got)
+        edit.setText("a👨‍👩‍👧🇵🇸👍🏽"); edit.setSelection(edit.length())
+        tap("DELETE"); assertEquals("a👨‍👩‍👧🇵🇸", got); tap("DELETE"); assertEquals("a👨‍👩‍👧", got); tap("DELETE"); assertEquals("a", got)
+        edit.setText("one two three four five six seven eight"); edit.setSelection(edit.length())
+        send(MotionEvent.ACTION_DOWN, at("DELETE")); pause(4000); send(MotionEvent.ACTION_UP, at("DELETE")); assertTrue(got, got.length < 12)
+        val left = got; pause(2000); assertEquals(left, got)
+    }
+    @Test fun `suggestion tap and space before punctuation`() {
+        type("tomor"); val i = view.bar.indexOfFirst { it.text == "Tomorrow" }; assertTrue(view.bar.map { it.text }.toString(), i >= 0)
+        val x = 393f / 3 * (i + .5f); send(MotionEvent.ACTION_DOWN, Triple(0, x, 25f)); send(MotionEvent.ACTION_UP, Triple(0, x, 25f)); assertEquals("Tomorrow ", got)
+        tap("123"); tap("!"); assertEquals("Tomorrow!", got)
+    }
+    @Test fun `space slides the cursor`() {
+        type("hello"); val s = at("SPACE"); send(MotionEvent.ACTION_DOWN, s); pause(500); send(MotionEvent.ACTION_MOVE, Triple(0, s.second - 18, s.third)); shot("trackpad"); send(MotionEvent.ACTION_UP, s)
+        assertEquals("Hello", got); assertEquals(3, edit.selectionStart)
+    }
+    @Test fun `suggestions where an app asked for none`() {
+        field(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+        type("hel"); assertTrue(view.bar.any { it.text.lowercase().startsWith("hel") }); assertTrue(view.bar.none { it.slot == Slot.FIX })
+        type("lo teh "); assertEquals("hello teh ", got)
+    }
+    @Test fun `passwords are left alone`() {
+        field(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD); type("teh "); assertEquals("teh ", got); assertTrue(view.bar.isEmpty())
+    }
+    @Test fun `arabic, emoji and search`() {
+        EmojiData.load(view.context)
+        send(MotionEvent.ACTION_DOWN, at("GLOBE")); send(MotionEvent.ACTION_UP, at("GLOBE")); assertEquals(Lang.AR, view.lang)
+        "مرحبا".forEach { tap(it.toString()) }; assertEquals("مرحبا", got); shot("arabic")
+        tap("GLOBE"); tap("EMOJI"); assertEquals(Layer.EMOJI, view.layer); shot("emoji"); val before = got
+        send(MotionEvent.ACTION_DOWN, Triple(0, 60f, 90f)); send(MotionEvent.ACTION_UP, Triple(0, 60f, 90f)); assertTrue(got != before)
+        send(MotionEvent.ACTION_DOWN, Triple(0, 200f, 25f)); send(MotionEvent.ACTION_UP, Triple(0, 200f, 25f)); val was = got; type("pizza"); assertEquals(was, got); shot("emoji-search")
+        send(MotionEvent.ACTION_DOWN, Triple(0, 30f, 25f)); send(MotionEvent.ACTION_UP, Triple(0, 30f, 25f)); assertEquals("$was🍕", got)
+    }
+    @Test fun `iphone sound files`() {
+        val pcm = ByteArray(40) { it.toByte() }
+        val b = java.nio.ByteBuffer.allocate(200); b.put("caff".toByteArray()).putInt(0x10000).put("desc".toByteArray()).putLong(32).putDouble(44100.0).put("lpcm".toByteArray()).putInt(2).putInt(2).putInt(1).putInt(1).putInt(16)
+        b.put("free".toByteArray()).putLong(8).putLong(0).put("data".toByteArray()).putLong(44).putInt(0).put(pcm)
+        val w = Sounds.cafToWav(b.array().copyOf(b.position()))!!
+        assertEquals(84 + 8820, w.size); assertArrayEquals(pcm, w.copyOfRange(44, 84))
+        System.getenv("CAF_DIR")?.let { dir -> File(dir).listFiles { f -> f.name.endsWith(".caf") }!!.forEach { val o = Sounds.cafToWav(it.readBytes())!!; println("${it.name} ${Sounds.guess(it.name)} ${o.size}") } }
+    }
+    @Test fun drawings() {
+        view.bar = emptyList(); view.unlockShift(); shot("letters")
+        view.setup(Lang.EN, Field.TEXT, false, Enter.RETURN, 0); view.unlockShift(); shot("letters-one")
+        view.setup(Lang.EN, Field.TEXT, true, Enter.RETURN, 0); view.autoShift(true); view.bar = listOf(Suggestion("I", Slot.PLAIN), Suggestion("The", Slot.PLAIN), Suggestion("I'm", Slot.PLAIN)); shot("capitals")
+        view.unlockShift(); view.bar = listOf(Suggestion("teh", Slot.TYPED), Suggestion("the", Slot.FIX), Suggestion("tech", Slot.PLAIN))
+        send(MotionEvent.ACTION_DOWN, at("h")); shot("press"); send(MotionEvent.ACTION_CANCEL, at("h"))
+        send(MotionEvent.ACTION_DOWN, at("q")); shot("press-q"); view.look = Look(true); shot("press-q-dark"); send(MotionEvent.ACTION_CANCEL, at("q"))
+        shot("dark"); view.look = Look(false)
+        tap("123"); shot("numbers"); tap("#+="); shot("symbols")
+        view.setup(Lang.EN, Field.TEXT, true, Enter.SEARCH, 1); shot("right-hand")
+        view.setup(Lang.EN, Field.TEXT, true, Enter.RETURN, 0); send(MotionEvent.ACTION_DOWN, at("GLOBE")); pause(500); shot("menu"); send(MotionEvent.ACTION_CANCEL, at("SPACE"))
+        view.setup(Lang.EN, Field.PHONE, true, Enter.DONE, 0); shot("phone")
+        view.setup(Lang.EN, Field.EMAIL, true, Enter.NEXT, 0); shot("email")
+    }
+    @Test fun `setup screen`() {
+        val a = Robolectric.buildActivity(SetupActivity::class.java).setup().get(); val v = a.window.decorView
+        v.measure(View.MeasureSpec.makeMeasureSpec(1179, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(4200, View.MeasureSpec.EXACTLY)); v.layout(0, 0, 1179, 4200)
+        val b = Bitmap.createBitmap(1179, 4200, Bitmap.Config.ARGB_8888); v.draw(Canvas(b)); File("../previews").mkdirs(); File("../previews/setup.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+    @Test fun `the keyboard service starts`() {
+        val s = Robolectric.buildService(TwinService::class.java).create().get()
+        val v = s.onCreateInputView(); s.setInputView(v)
+        for (type in listOf(InputType.TYPE_CLASS_TEXT, InputType.TYPE_CLASS_PHONE, InputType.TYPE_NULL)) s.onStartInputView(EditorInfo().apply { inputType = type }, false)
+        val board = (v as android.view.ViewGroup).let { it.getChildAt(it.childCount - 1) } as BoardView
+        val chat = EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT }
+        s.onStartInputView(chat, false); board.openEmoji(); s.onStartInputView(chat, true); assertEquals(Layer.EMOJI, board.layer)
+        s.onStartInputView(chat, false); assertEquals(Layer.LETTERS, board.layer)
+        s.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("", "a link")); pause(50)
+        s.onStartInputView(chat, false); assertEquals("a link", board.offer?.text); assertTrue(board.canPaste); s.onStartInputView(chat, true); assertEquals("a link", board.offer?.text)
+        s.text("a"); assertNull(board.offer); s.onStartInputView(chat, false); s.paste(board.offer!!); assertNull(board.offer); s.onStartInputView(chat, false); assertNull(board.offer)
+        s.onComputeInsets(android.inputmethodservice.InputMethodService.Insets())
+        s.click(Click.KEY); s.language(Lang.AR); s.hand(1); s.text("a"); s.delete(0); s.enter(); s.cursor(2, 1); s.mic()
+        pause(500); s.onFinishInputView(true); s.onDestroy()
+    }
+    /** Real glass, rendered the way a phone's graphics chip would. */
+    @Test fun `glass drawings`() {
+        System.setProperty("robolectric.pixelCopyRenderMode", "hardware")
+        val c = Robolectric.buildActivity(android.app.Activity::class.java).setup(); val a = c.get()
+        val frame = android.widget.FrameLayout(a).apply { setBackgroundColor(0xFFFFFFFF.toInt()) }
+        view = BoardView(a, Fake()); val o = ImeOwner(); o.attach(a.window.decorView)
+        val g = Glass(a, view);
+        frame.addView(g.view, android.widget.FrameLayout.LayoutParams(-1, -2)); frame.addView(view, android.widget.FrameLayout.LayoutParams(-1, -2)); a.setContentView(frame)
+        fun snap(name: String) {
+            pause(300)
+            val b = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888); val at = IntArray(2); view.getLocationInWindow(at); var result = -1
+            android.view.PixelCopy.request(a.window, android.graphics.Rect(at[0], at[1], at[0] + view.width, at[1] + view.height), b, { result = it }, android.os.Handler(Looper.getMainLooper())); pause(300)
+            assertEquals(0, result); File("../previews").mkdirs(); File("../previews/$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        view.setup(Lang.EN, Field.TEXT, true, Enter.RETURN, 0); view.unlockShift(); pause(300)
+        view.bar = listOf(Suggestion("teh", Slot.TYPED), Suggestion("the", Slot.FIX), Suggestion("tech", Slot.PLAIN)); snap("glass")
+        send(MotionEvent.ACTION_DOWN, at("h")); snap("glass-press"); send(MotionEvent.ACTION_CANCEL, at("h"))
+        send(MotionEvent.ACTION_DOWN, at("e")); pause(500); snap("glass-hold"); send(MotionEvent.ACTION_CANCEL, at("e"))
+        send(MotionEvent.ACTION_DOWN, at("GLOBE")); pause(500); snap("glass-menu"); send(MotionEvent.ACTION_CANCEL, at("SPACE"))
+        view.look = Look(true); snap("glass-dark"); view.look = Look(false)
+        // The same layout and size as the picture in Apple's guide, to lay over it.
+        view.low = false; val b0 = view.bar; view.bar = emptyList(); view.setup(Lang.EN, Field.TEXT, false, Enter.RETURN, 0); view.unlockShift(); pause(300); snap("glass-apple"); view.look = Look(true); snap("glass-apple-dark"); view.look = Look(false)
+        view.low = true; view.setup(Lang.EN, Field.TEXT, true, Enter.RETURN, 0); view.unlockShift(); view.bar = b0; pause(300)
+        view.ghost = Ghost("row", 150f, 110f, 17f, false); snap("glass-ghost"); view.ghost = null
+        val page = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR, intArrayOf(0xFFE1306C.toInt(), 0xFFF77737.toInt(), 0xFF405DE6.toInt()))
+        frame.background = page
+        for (live in listOf(true, false)) for (dark in listOf(true, false)) { g.live = live; view.look = Look(dark); snap("glass-over-${if (live) "blur" else "noblur"}-${if (dark) "dark" else "light"}") }
+        g.live = false; frame.setBackgroundColor(0xFFFFFFFF.toInt())
+        view.slide = true; trail("hello") { snap("glass-draw") }
+        view.canPaste = true; snap("glass-paste"); view.look = Look(true); snap("glass-paste-dark"); view.look = Look(false); view.offer = clipList[1]; snap("glass-offer"); view.look = Look(true); snap("glass-offer-dark"); view.look = Look(false); view.offer = null
+        menuPick("Clipboard"); snap("glass-clips"); tap("SPACE"); view.setup(Lang.EN, Field.TEXT, true, Enter.RETURN, 0); tap("EMOJI"); snap("glass-emoji")
+    }
+    /** Draws a word the way a finger does: corners cut, a bit off the keys. */
+    private fun trail(word: String, miss: Float = 0f, random: java.util.Random = java.util.Random(4), before: () -> Unit = {}) {
+        val pts = word.filter { it.isLetter() }.map { at(it.toString()) }.map { Triple(0, it.second + (random.nextGaussian() * miss).toFloat(), it.third + (random.nextGaussian() * miss).toFloat()) }
+        val line = pts.zipWithNext().flatMap { (a, b) -> (0 until 10).map { i -> floatArrayOf(a.second + (b.second - a.second) * i / 10, a.third + (b.third - a.third) * i / 10) } } + listOf(floatArrayOf(pts.last().second, pts.last().third))
+        val soft = line.indices.map { i -> val w = line.subList(maxOf(0, i - 2), minOf(line.size, i + 3)); if (i == 0 || i == line.size - 1) line[i] else floatArrayOf(w.map { it[0] }.average().toFloat(), w.map { it[1] }.average().toFloat()) }
+        send(MotionEvent.ACTION_DOWN, Triple(0, soft[0][0], soft[0][1])); soft.drop(1).forEach { send(MotionEvent.ACTION_MOVE, Triple(0, it[0], it[1])) }
+        before(); send(MotionEvent.ACTION_UP, Triple(0, soft.last()[0], soft.last()[1])); pause(50)
+    }
+    @Test fun `drawing words`() {
+        view.slide = true
+        trail("hello"); assertEquals("Hello", got); trail("world"); assertEquals("Hello world", got)
+        tap("DELETE"); assertEquals("Hello ", got); trail("there"); tap("SPACE"); tap("a"); assertEquals("Hello there a", got)
+        val words = "the and you that have with this from what about would there which people because think good morning happy where should today really going want need know time make please thanks friend phone keyboard tomorrow school".split(' ')
+        val r = java.util.Random(7); var first = 0; var any = 0; val missed = ArrayList<String>(); val t = System.nanoTime()
+        for (w in words) { edit.setText("x "); edit.setSelection(2); after(); trail(w, 5f, r); val g = got.drop(2).lowercase(); if (g == w) first++ else missed += "$w->$g"; if (view.bar.any { it.text.lowercase() == w }) any++ }
+        println("drawn: $first right, $any in the bar, of ${words.size}; $missed; ms each ${(System.nanoTime() - t) / 1e6 / words.size}")
+        assertTrue(first >= words.size * .8 && any >= words.size * .9)
+        tap("GLOBE"); edit.setText(""); after(); trail("مرحبا"); assertEquals("مرحبا", got)
+    }
+    @Test fun `clipboard page`() {
+        menuPick("Clipboard"); assertEquals(Layer.CLIPS, view.layer)
+        fun touch(x: Float, y: Float) { send(MotionEvent.ACTION_DOWN, Triple(0, x, y)); send(MotionEvent.ACTION_UP, Triple(0, x, y)); pause(50) }
+        touch(393f - 76, 44f + 48 * 1.5f); assertTrue(clipList[1].pinned); touch(393f - 34, 44f + 48 * 2.5f); assertEquals(2, clipList.size)
+        touch(100f, 60f); assertEquals("See you at 7 by the old gate", got); assertEquals(Layer.LETTERS, view.layer)
+        val s = ClipStore(view.context, settings); val c = view.context.getSystemService(android.content.ClipboardManager::class.java)
+        c.setPrimaryClip(android.content.ClipData.newPlainText("", "copied")); pause(50); s.look(); assertEquals("copied", s.list().first { !it.pinned }.text); assertEquals("copied", s.fresh?.text); s.used(); assertNull(s.fresh)
+        c.setPrimaryClip(android.content.ClipData.newPlainText("", "secret").apply { description.extras = android.os.PersistableBundle().apply { putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true) } }); pause(50); s.look()
+        assertTrue(s.list().none { it.text == "secret" }); assertNull(s.fresh); s.close()
+    }
+    @Test fun `paste offer`() {
+        fun press(ms: Long) { send(MotionEvent.ACTION_DOWN, Triple(0, 60f, 20f)); pause(ms); send(MotionEvent.ACTION_UP, Triple(0, 60f, 20f)); pause(50) }
+        view.offer = clipList[1]; press(40); assertEquals(clipList[1].text, got)
+        edit.setText(""); view.offer = clipList[1]; press(600); assertEquals("", got); assertEquals(Layer.CLIPS, view.layer)
+        view.setup(Lang.EN, Field.TEXT, true, Enter.RETURN, 0); view.offer = null; view.canPaste = true
+        fun end(ms: Long) { send(MotionEvent.ACTION_DOWN, Triple(0, 375f, 20f)); pause(ms); send(MotionEvent.ACTION_UP, Triple(0, 375f, 20f)); pause(50) }
+        end(40); assertEquals("last", got); end(600); assertEquals("last", got); assertEquals(Layer.CLIPS, view.layer)
+    }
+    @Test fun `room for system buttons`() {
+        assertEquals(0f, roomBelow(36, 48f, false, 0f, 24f), 0f)   // Hidden, gesture line only.
+        assertEquals(48f, roomBelow(36, 48f, false, 48f, 48f), 0f) // Hidden, but there are real navigation buttons.
+        assertEquals(48f, roomBelow(36, 48f, true, 0f, 24f), 0f)   // The phone kept them.
+        assertEquals(48f, roomBelow(36, 0f, true, 0f, 15f), 0f)    // The phone says nothing.
+        assertEquals(48f, roomBelow(33, 0f, true, 0f, 24f), 0f)
+        for (room in listOf(0f, 24f, 48f)) for (type in listOf(InputType.TYPE_CLASS_TEXT, InputType.TYPE_CLASS_PHONE)) {
+            field(type); view.navigation = room; assertEquals(852 * .38f, view.heightPt - BoardView.HEAD, 1f)
+            println("room $room: keys ${view.board.m.keyH} high")
+        }
+    }
+    /** Runs Android's real window code with blur allowed, as on a phone that has it. */
+    @Test fun `the blur behind turns on and stays under the panel`() {
+        val listeners = Class.forName("android.view.CrossWindowBlurListeners")
+        org.robolectric.util.ReflectionHelpers.setStaticField(listeners, "CROSS_WINDOW_BLUR_SUPPORTED", true)
+        val one = org.robolectric.util.ReflectionHelpers.callStaticMethod<Any>(listeners, "getInstance")
+        fun allow(yes: Boolean) { org.robolectric.util.ReflectionHelpers.setField(one, "mCrossWindowBlurEnabled", yes); org.robolectric.util.ReflectionHelpers.setField(one, "mInternalListenerAttached", true) }
+        allow(true)
+        val dialog = android.app.Dialog(view.context, android.R.style.Theme_DeviceDefault_InputMethod); dialog.setContentView(View(view.context)); dialog.show(); pause(50)
+        var live = false; var top = 390
+        val blur = BehindBlur(dialog.window!!, { top }) { live = it }
+        blur.on = true; blur.check(); assertFalse(live) // Not yet: Android answers later. The old code gave up here.
+        pause(50); blur.check()
+        assertTrue(live)
+        fun box() = blur.layers()!!.let { it.setBounds(0, 0, 1179, 1400); top++; blur.check(); it.getDrawable(0).bounds }
+        val b = box(); assertEquals(top, b.top); assertTrue(b.bottom > 1400); assertEquals("BackgroundBlurDrawable", blur.layers()!!.getDrawable(0).javaClass.simpleName)
+        allow(false); blur.check(); assertFalse(live); allow(true)
+        blur.on = false; pause(50); blur.check(); assertFalse(live); assertNull(blur.layers())
+        allow(true) // Android lets go of its listener when the last one leaves, and the simulator then answers "no".
+        blur.on = true; pause(50); blur.check(); assertTrue(live); assertNotNull(blur.layers()); dialog.dismiss()
+    }
+    @Test fun `grey endings`() {
+        fun rest(t: String): String? { edit.setText(t); edit.setSelection(t.length); after(); return typist.spot()?.let { typist.ending(it, view.bar) } }
+        println("endings: " + "the can goo hel help tomor Tomor work instea beaut Wednes thi teh becau restaur you wan there want schoo birthd".split(' ').map { it to rest(it) })
+        assertEquals("row", rest("tomor")); assertEquals("row", rest("Tomor")); assertEquals("se", rest("becau")); assertEquals("l", rest("schoo")); assertNull(rest("hel"))
+        for (w in listOf("the", "can", "work", "you", "there", "want", "help", "to", "teh", "this", "and", "for", "ok", "some", "any")) assertNull(w, rest(w))
+        edit.setText("see you tomor"); edit.setSelection(13); after(); assertFalse(typist.accept("tomo", "rrow")); assertTrue(typist.accept("tomor", "row")); after(); assertEquals("see you tomorrow ", got)
+        tap("DELETE"); assertEquals("see you tomor", got); assertNull(typist.ending(typist.spot()!!, view.bar))
+    }
+    @Test fun `grey endings sit at the cursor`() {
+        fun info(x: Float, top: Float, at: Int = 5) = android.view.inputmethod.CursorAnchorInfo.Builder().setSelectionRange(at, at).setMatrix(android.graphics.Matrix().apply { setTranslate(100f, 1500f) })
+            .setInsertionMarkerLocation(x, top, top + 45, top + 56, android.view.inputmethod.CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION).build()
+        fun put(i: android.view.inputmethod.CursorAnchorInfo, t: String = "tomor", r: String = "row") = Ghost.place(i, 5, t, r, 0, 1400, 1179, 390, 3f)
+        val g = put(info(200f, 100f))!!; assertEquals(100f, g.x, .1f); assertEquals((1500f + 145 - 1400) / 3, g.base, .1f); assertEquals(16f, g.size, .6f)
+        assertNull(put(info(200f, 100f, 4))) // The app has not caught up.
+        assertNull(put(info(200f, 300f)))    // Would be under the keys.
+        assertNull(put(info(200f, -200f)))   // Too far up.
+        assertNull(put(info(860f, 100f)))    // No room left.
+        assertTrue(put(info(600f, 100f), "مرح", "با")!!.text.startsWith("\u200d")); view.ghost = g; assertTrue(view.ghostShown); tap("EMOJI"); assertFalse(view.ghostShown)
+    }
+    /** The real service with a real text field: type, see the grey ending, press space. */
+    @Test fun `space takes the grey ending`() {
+        val s = Robolectric.buildService(TwinService::class.java).create().get(); val v = s.onCreateInputView(); s.setInputView(v)
+        val board = (v as android.view.ViewGroup).let { it.getChildAt(it.childCount - 1) } as BoardView
+        edit.setText(""); val info = EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT }
+        val asked = ArrayList<Int>()
+        val c = object : android.view.inputmethod.InputConnectionWrapper(edit.onCreateInputConnection(EditorInfo())!!, true) {
+            override fun requestCursorUpdates(mode: Int, filter: Int): Boolean { asked += filter; return true }
+        }
+        org.robolectric.util.ReflectionHelpers.setField(s, "mStartedInputConnection", c)
+        s.onStartInputView(info, false); assertTrue(asked.single() != 0)
+        for (i in 0 until 100) { pause(50); Thread.sleep(30); if (board.bar.isNotEmpty()) break }
+        view = board; board.measure(View.MeasureSpec.makeMeasureSpec(1179, View.MeasureSpec.EXACTLY), 0); board.layout(0, 0, board.measuredWidth, board.measuredHeight)
+        fun told() { // What the app would report.
+            val n = edit.selectionStart; s.onUpdateSelection(0, 0, n, n, -1, -1)
+            s.onUpdateCursorAnchorInfo(android.view.inputmethod.CursorAnchorInfo.Builder().setSelectionRange(n, n).setMatrix(android.graphics.Matrix()).setInsertionMarkerLocation(60f + n * 25, 200f, 245f, 256f, android.view.inputmethod.CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION).build())
+            for (i in 0 until 12) { pause(20); Thread.sleep(25) }
+        }
+        fun press(w: String) { tap(w); told() }
+        "tomor".forEach { press(it.toString()) }
+        assertEquals("row", board.ghost?.text); assertTrue(board.ghostShown); assertEquals("tomor", got) // Nothing extra in the app's text.
+        press("SPACE"); assertEquals("tomorrow ", got); assertNull(board.ghost)
+        "the".forEach { press(it.toString()) }; assertNull(board.ghost); press("SPACE"); assertEquals("tomorrow the ", got)
+        "tomor".forEach { press(it.toString()) }; assertNotNull(board.ghost); tap("a"); assertNull(board.ghost) // Gone at once with the next letter.
+    }
+    @Test fun `holding delete is quick`() {
+        edit.setText("one two three four five six seven eight nine ten eleven twelve thirteen fourteen"); edit.setSelection(edit.length()); after(); clicks.clear()
+        val all = edit.length(); fun gone() = all - edit.length()
+        send(MotionEvent.ACTION_DOWN, at("DELETE")); pause(250); assertEquals(1, gone())
+        pause(750); println("held 1 s: ${gone()} letters, ${clicks.size} clicks"); assertTrue(gone() in 13..20); assertEquals(gone(), clicks.size)
+        pause(1000); println("held 2 s: ${gone()} letters, ${clicks.size} clicks"); assertTrue(gone() > 45)
+        send(MotionEvent.ACTION_UP, at("DELETE")); val left = got; pause(500); assertEquals(left, got)
+    }
+
+    private fun menuPick(name: String) {
+        send(MotionEvent.ACTION_DOWN, at("GLOBE")); pause(500); val b = view.menuBox()!!
+        val i = listOf("Keyboard Settings…", "English", "العربية", "Emoji", "Clipboard", "Other Keyboards…").indexOf(name)
+        assertTrue(b.top >= -BoardView.HEAD)
+        for (a in listOf(MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP)) send(a, Triple(0, 100f, b.top + 10 + (i + .5f) * (b.height() - 72) / 6)); pause(50)
+    }
+
+    @Test fun `each key has its own sound`() {
+        clicks.clear(); tap("h"); tap("SPACE"); tap("RETURN"); tap("DELETE"); tap("SHIFT")
+        assertEquals(listOf(Click.KEY, Click.SPACE, Click.RETURN, Click.DELETE, Click.MODIFIER), clicks)
+        val c = view.context; File(c.filesDir, "sounds").mkdirs(); File(c.filesDir, "sounds/modifier.wav").writeBytes(byteArrayOf(1)) // From before 1.5.
+        Sounds.use(c, settings, Sounds.Companion.Picked("My click.mp3", "mp3", byteArrayOf(2)), listOf(Click.KEY, Click.RETURN))
+        fun sound(k: Click) = Sounds.own(c, k)?.readBytes()?.single()?.toInt()
+        assertEquals(listOf(2, 1, 2, null, 1), Click.entries.map { sound(it) }); assertEquals("My click.mp3", Sounds.name(c, settings, Click.RETURN))
+        Sounds.reset(c, settings, listOf(Click.MODIFIER)); assertEquals(listOf(2, 1, 2, null, null), Click.entries.map { sound(it) })
+        Sounds.reset(c, settings); assertTrue(Click.entries.all { sound(it) == null })
+        assertEquals(setOf(Click.SPACE, Click.RETURN, Click.MODIFIER), Sounds.guess("key_press_modifier.caf")); assertEquals(setOf(Click.KEY), Sounds.guess("key_press_click.caf"))
+    }
+}
