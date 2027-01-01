@@ -1,8 +1,13 @@
-# iKeyboard
+<p align="center"><img src="docs/logo.svg" width="120" alt="iKeyboard logo"></p>
+<h1 align="center">iKeyboard</h1>
+<p align="center">iOS keyboard for Android</p>
+<p align="center"><a href="https://github.com/voai-llc/iKeyboard/releases/latest"><b>Download the app</b></a></p>
 
-iOS keyboard for Android. It looks and behaves like the iPhone's keyboard in iOS 27, in English, Arabic and emoji.
+It looks and behaves like the iPhone's keyboard in iOS 27, in English, Arabic and emoji. Android 11 or newer.
+The app has no internet permission, so it can't send your typing anywhere.
 
-Android 11 or newer. The app has no internet permission, so it can't send your typing anywhere.
+To install it, download the APK on your phone and open it. Android asks you to allow installs from your browser the first time.
+Then open iKeyboard and follow the three steps.
 
 | Light | Dark |
 |---|---|
