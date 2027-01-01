@@ -3,7 +3,7 @@ package im.voai.twinkeys
 enum class Kind { CHAR, SHIFT, DELETE, LAYER, EMOJI, SPACE, RETURN, GLOBE, MIC, HIDE, KANA, MARK, LEFT, RIGHT }
 enum class Layer { LETTERS, NUMBERS, SYMBOLS, PAD, PAD_SYMBOLS, EMOJI, CLIPS, PICKS }
 /** How a language is typed: letters that are the text, Korean blocks, or sounds that are then converted. */
-enum class Way { WORDS, HANGUL, KANA, ROMAJI, PINYIN }
+enum class Way { WORDS, HANGUL, KANA, ROMAJI, PINYIN, THAI24 }
 private const val QWERTY = "qwertyuiop asdfghjkl zxcvbnm"
 /** [title] is shown in the globe menu, [mark] on the space bar. [near] letters come first when a key is held. [fixes]: whole words may be corrected, and not only accents. */
 enum class Lang(val code: String, val english: String, val title: String, val mark: String, val speech: String, rows: String, val near: String = "", val rtl: Boolean = false, val fixes: Boolean = false, val way: Way = Way.WORDS, shifted: String? = null) {
@@ -23,6 +23,7 @@ enum class Lang(val code: String, val english: String, val title: String, val ma
     RU("ru", "Russian", "Русский", "RU", "ru-RU", "йцукенгшщзх фывапролджэ ячсмитьбю", "ёъ"),
     TH("th", "Thai", "ไทย", "ไทย", "th-TH", "ๅ/-ภถุึคตจขช ๆไำพะัีรนยบล ฟหกดเ้่าสวงฃ ผปแอิืทมใฝ",
         shifted = "+๑๒๓๔ู฿๕๖๗๘๙ ๐\"ฎฑธํ๊ณฯญฐ, ฤฆฏโฌ็๋ษศซ.ฅ ()ฉฮฺ์?ฒฬฦ"),
+    TH24("th-x-24", "Thai, 24 Keys", "ไทย 24 ปุ่ม", "วรรค", "th-TH", "abcdef ghijkl mnopqr stuvwx", way = Way.THAI24),
     KO("ko", "Korean", "한국어", "한", "ko-KR", "ㅂㅈㄷㄱㅅㅛㅕㅑㅐㅔ ㅁㄴㅇㄹㅎㅗㅓㅏㅣ ㅋㅌㅊㅍㅠㅜㅡ", way = Way.HANGUL),
     JA("ja", "Japanese, Kana", "日本語かな", "空白", "ja-JP", "あかさ たなは まやら わ、", way = Way.KANA),
     JR("ja-latn", "Japanese, Romaji", "日本語ローマ字", "ローマ字", "ja-JP", "qwertyuiop asdfghjklー zxcvbnm", way = Way.ROMAJI),
@@ -37,10 +38,11 @@ enum class Lang(val code: String, val english: String, val title: String, val ma
     /** What words are looked up by. Korean ones by their key presses. */
     fun down(s: String) = if (way == Way.HANGUL) Hangul.split(s) else s.lowercase(locale)
     /** Typed by sound, with the ways to write it above the keys. */
-    val converts get() = way == Way.KANA || way == Way.ROMAJI || way == Way.PINYIN
+    val thai get() = this == TH || this == TH24
+    val converts get() = japanese || way == Way.PINYIN || way == Way.THAI24
     val japanese get() = way == Way.KANA || way == Way.ROMAJI
     /** On the key that goes back to the letters. */
-    val back get() = when (way) { Way.HANGUL -> "가나다"; Way.KANA, Way.ROMAJI -> "あいう"; Way.PINYIN -> "拼音"; else -> if (this == AR) "أ ب ج" else if (this == RU) "АБВ" else if (this == TH) "กขค" else "ABC" }
+    val back get() = when (way) { Way.HANGUL -> "가나다"; Way.KANA, Way.ROMAJI -> "あいう"; Way.PINYIN -> "拼音"; else -> if (this == AR) "أ ب ج" else if (this == RU) "АБВ" else if (thai) "กขค" else "ABC" }
     fun title(s: String) = s.replaceFirstChar { it.toString().uppercase(locale) }
     /** How far row [r] is moved in, in keys. */
     fun start(r: Int) = if (rtl) 0f else (columns - rows[r].length) / 2f
@@ -60,6 +62,7 @@ class Key(
 ) {
     val cx get() = x + w / 2
     val cy get() = y + h / 2
+    val grouped get() = kind == Kind.CHAR && text.length > 1
 }
 
 /** All sizes in points of a 393 pt wide iPhone, measured from the pictures in Apple's iOS 27 guide. [tall] stretches the heights only. */
@@ -87,16 +90,17 @@ fun fitted(width: Float, topRoom: Float, room: Float, height: Float): Metrics {
     return Metrics(width, false, topRoom, a)
 }
 
-class Board(val keys: List<Key>, val m: Metrics, private val bottom: Int) {
+class Board(val keys: List<Key>, val m: Metrics, private val bottom: Int, private val gap: Float) {
     // Keep the same height when switching between four Thai rows and three symbol rows.
-    val pitchY = m.pitchY * 4 / (bottom + 1)
+    val pitchY = (m.keysBottom - m.bar + gap) / (bottom + 1)
+    val keyH = pitchY - gap
     /** The nearest key, so there are no dead spots between keys. */
     fun at(x: Float, y: Float): Key? {
         if (y < m.bar - m.gapY / 2) return null
         if (y > m.keysBottom + minOf(m.gapY, m.strip * .15f)) {
             return keys.filter { it.strip }.minByOrNull { kotlin.math.abs(x - it.cx) }?.takeIf { kotlin.math.abs(x - it.cx) < 30 * m.scale }
         }
-        val row = ((y - m.bar + m.gapY / 2) / pitchY).toInt().coerceIn(0, bottom)
+        val row = ((y - m.bar + gap / 2) / pitchY).toInt().coerceIn(0, bottom)
         return keys.filter { row >= it.row && row < it.row + it.span && !it.strip }.minByOrNull { k -> maxOf(k.x - x, x - (k.x + k.w), 0f) }
     }
 }
@@ -110,17 +114,18 @@ object Layouts {
     private val gSymbols = listOf("~`|•√π÷×§∆", "£¢€¥^°={}\\", "%©®™✓[]")
     private val numbersAr = listOf("١٢٣٤٥٦٧٨٩٠", "-/:؛()$&@\"")
 
-    private fun marks(l: Lang) = when { l == Lang.AR -> numbersAr; l == Lang.KO -> listOf(numbers[0], "-/:;()₩&@\""); l.japanese -> listOf(numbers[0], "-/:@（）「」¥&"); l.converts -> listOf(numbers[0], "-/：；（）¥@“”"); else -> numbers }
-    private fun stops(l: Lang) = if (l == Lang.AR) ".،؟!'" else if (l.japanese) "。、？！・" else if (l.converts) "。，、？！" else ".,?!'"
+    private fun marks(l: Lang) = when { l == Lang.AR -> numbersAr; l == Lang.KO -> listOf(numbers[0], "-/:;()₩&@\""); l.japanese -> listOf(numbers[0], "-/:@（）「」¥&"); l.way == Way.PINYIN -> listOf(numbers[0], "-/：；（）¥@“”"); else -> numbers }
+    private fun stops(l: Lang) = if (l == Lang.AR) ".،؟!'" else if (l.japanese) "。、？！・" else if (l.way == Way.PINYIN) "。，、？！" else ".,?!'"
 
     fun build(layer: Layer, lang: Lang, field: Field, globe: Boolean, m: Metrics, mic: Boolean = true, close: Boolean = true, gboard: Boolean = false): Board {
         val keys = ArrayList<Key>()
-        val bottom = if (layer == Layer.LETTERS && lang.way != Way.KANA) lang.rows.size else 3
-        val board = Board(keys, m, bottom)
+        val bottom = if (layer == Layer.LETTERS && lang.thai) 4 else 3
+        val grouped = layer == Layer.LETTERS && lang == Lang.TH24
+        val board = Board(keys, m, bottom, if (grouped) m.gapY / 2 else m.gapY)
         val usable = m.width - 2 * m.side + m.gapX
         fun unit(columns: Int) = usable / columns
         fun put(kind: Kind, text: String, row: Int, from: Float, units: Float, u: Float, to: Layer = Layer.LETTERS, sub: String = "") {
-            keys += Key(kind, text, m.side + from * u, m.bar + row * board.pitchY, units * u - m.gapX, board.pitchY - m.gapY, row, to, sub = sub)
+            keys += Key(kind, text, m.side + from * u, m.bar + row * board.pitchY, units * u - m.gapX, board.keyH, row, to, sub = sub)
         }
         fun line(chars: String, row: Int, from: Float, u: Float) = chars.forEachIndexed { i, c -> put(Kind.CHAR, c.toString(), row, from + i, 1f, u) }
         fun strip(kind: Kind, x: Float) { keys += Key(kind, "", x - 14, m.keysBottom + m.iconY - 14, 28f, 28f, bottom + 1, strip = true) }
@@ -147,6 +152,23 @@ object Layouts {
             return board
         }
 
+        fun finish(): Board {
+            strip(if (globe || grouped) Kind.GLOBE else Kind.EMOJI, 41.8f * m.scale)
+            if (mic) strip(Kind.MIC, m.width - 42.5f * m.scale)
+            if (close) strip(Kind.HIDE, m.width - (if (mic) 96.5f else 42.5f) * m.scale)
+            return board
+        }
+        if (grouped) {
+            val u = unit(6)
+            Thai24.groups.forEachIndexed { i, group -> put(Kind.CHAR, group, i / 6, (i % 6).toFloat(), 1f, u) }
+            put(Kind.LAYER, "123", bottom, 0f, 1f, u, Layer.NUMBERS)
+            put(Kind.EMOJI, "", bottom, 1f, 1f, u)
+            put(Kind.SPACE, lang.mark, bottom, 2f, 2f, u)
+            put(Kind.DELETE, "", bottom, 4f, 1f, u)
+            put(Kind.RETURN, "", bottom, 5f, 1f, u)
+            return finish()
+        }
+
         if (layer == Layer.LETTERS && lang.way == Way.KANA) {
             // The iPhone's: one key for five letters, chosen by sliding left, up, right or down.
             val u = unit(5)
@@ -155,10 +177,7 @@ object Layouts {
             put(Kind.RIGHT, "", 0, 0f, 1f, u); put(Kind.LEFT, "", 1, 0f, 1f, u); put(Kind.EMOJI, "", 2, 0f, 1f, u); put(Kind.LAYER, if (gboard) "?123" else "123", 3, 0f, 1f, u, Layer.NUMBERS)
             put(Kind.DELETE, "", 0, 4f, 1f, u); put(Kind.SPACE, "", 1, 4f, 1f, u)
             keys += Key(Kind.RETURN, "", m.side + 4 * u, m.bar + 2 * m.pitchY, u - m.gapX, m.pitchY + m.keyH, 2, span = 2)
-            strip(if (globe) Kind.GLOBE else Kind.EMOJI, 41.8f * m.scale)
-            if (mic) strip(Kind.MIC, m.width - 42.5f * m.scale)
-            if (close) strip(Kind.HIDE, m.width - (if (mic) 96.5f else 42.5f) * m.scale)
-            return board
+            return finish()
         }
 
         val u = unit(10)
@@ -194,8 +213,8 @@ object Layouts {
         val mode = if (letters) Layer.NUMBERS else Layer.LETTERS
         if (gboard && !letters) {
             val num = layer == Layer.NUMBERS
-            put(Kind.LAYER, modeName, 3, 0f, 1.5f, u, mode); put(Kind.CHAR, if (!num) "<" else if (lang == Lang.AR) "،" else if (lang.japanese) "、" else if (lang.converts) "，" else ",", 3, 1.5f, 1f, u)
-            put(Kind.SPACE, "", 3, 2.5f, 4f, u); put(Kind.CHAR, if (!num) ">" else if (lang.converts) "。" else ".", 3, 6.5f, 1f, u)
+            put(Kind.LAYER, modeName, 3, 0f, 1.5f, u, mode); put(Kind.CHAR, if (!num) "<" else if (lang == Lang.AR) "،" else if (lang.japanese) "、" else if (lang.way == Way.PINYIN) "，" else ",", 3, 1.5f, 1f, u)
+            put(Kind.SPACE, "", 3, 2.5f, 4f, u); put(Kind.CHAR, if (!num) ">" else if (lang.converts && !lang.thai) "。" else ".", 3, 6.5f, 1f, u)
         } else if (globe) { put(Kind.LAYER, modeName, bottom, 0f, 1.25f, u, mode); put(Kind.EMOJI, "", bottom, 1.25f, 1.25f, u) }
         else put(Kind.LAYER, modeName, bottom, 0f, 2.5f, u, mode)
         if (!gboard || letters) when (field) {
@@ -204,10 +223,7 @@ object Layouts {
             else -> put(Kind.SPACE, "", bottom, 2.5f, 5f, u)
         }
         put(Kind.RETURN, "", bottom, 7.5f, 2.5f, u)
-        strip(if (globe) Kind.GLOBE else Kind.EMOJI, 41.8f * m.scale)
-        if (mic) strip(Kind.MIC, m.width - 42.5f * m.scale)
-        if (close) strip(Kind.HIDE, m.width - (if (mic) 96.5f else 42.5f) * m.scale)
-        return board
+        return finish()
     }
 
     private val held = mapOf(

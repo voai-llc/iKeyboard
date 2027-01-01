@@ -70,7 +70,7 @@ class BoardTest {
         val en by lazy { Words(File(assets, "en.txt").inputStream(), Lang.EN) }
         private val lists = HashMap<Lang, Words>()
         private val ja by lazy { Japanese(File(assets, "ja.bin").readBytes()) }; private val zh by lazy { Chinese(File(assets, "zh.bin").readBytes()) }; private val zt by lazy { Chinese(File(assets, "zh-hant.bin").readBytes()) }
-        fun engine(l: Lang): Engine = if (l.japanese) ja else if (l == Lang.ZT) zt else zh
+        fun engine(l: Lang): Engine = if (l == Lang.TH24) Thai24(words(Lang.TH)) else if (l.japanese) ja else if (l == Lang.ZT) zt else zh
         fun words(l: Lang) = if (l == Lang.EN) en else lists.getOrPut(l) { Words(File(assets, "${l.code}.txt").inputStream(), l) }
     }
 
@@ -252,6 +252,48 @@ class BoardTest {
     /** Gradle's own output cannot show these letters on every computer. */
     private fun say(s: String) { File("../build/cjk-test.txt").appendText(s + "\n") }
     private fun use(l: Lang) { view.langs = listOf(Lang.EN, l); edit.setText(""); speak(l); view.setup(l, Field.TEXT, true, Enter.SEND, 0); view.unlockShift(); layout(); after() }
+    private fun thaiKeys(s: String) = s.forEach { c -> tap(Thai24.groups.first { c in it }) }
+    @Test fun `Thai 24 groups letters and accepts without adding a space or sending`() {
+        use(Lang.TH24)
+        val keys = view.board.keys.filter { it.grouped }
+        assertEquals(listOf(6, 6, 6, 6), keys.groupingBy { it.row }.eachCount().values.toList())
+        assertEquals(Lang.TH.shifted!!.flatMap { listOf(it.key, it.value) }.toSet() - ' ', keys.joinToString("") { it.text }.toSet())
+        assertEquals("ปแฉ)", keys[19].text)
+        assertFalse(view.board.keys.any { it.kind == Kind.SHIFT })
+        thaiKeys("สวัสดีครับ"); assertEquals("สวัสดีครับ", got)
+        tap("SPACE"); assertFalse(view.composing); assertEquals("สวัสดีครับ", got)
+        tap("SPACE"); thaiKeys("วันนี้พาชมแป้นพิมพ์")
+        assertEquals("สวัสดีครับ วันนี้พาชมแป้นพิมพ์", got)
+        shot("thai24-accept"); tap("RETURN"); assertFalse(view.composing)
+        assertEquals("สวัสดีครับ วันนี้พาชมแป้นพิมพ์", got)
+        tap("DELETE"); assertEquals("สวัสดีครับ วันนี้พาชมแป้นพิมพ", got)
+        tap("123"); tap("1"); tap("กขค"); assertEquals(Layer.LETTERS, view.layer)
+    }
+    @Test fun `Thai 24 holds a letter, offers completions and respects private fields`() {
+        use(Lang.TH24)
+        thaiKeys("สวัส"); assertTrue("สวัสดี" in view.picks.items); shot("thai24-choices")
+        tap("DELETE"); assertEquals(3, typist.raw.length)
+        choose("สวัสดี"); assertEquals("สวัสดี", got)
+        val key = at("ปแฉ)")
+        send(MotionEvent.ACTION_DOWN, key); pause(470); shot("thai24-hold")
+        val p = view.popupBox()!!; val pick = Triple(0, p.left + 9 + (p.width() - 18) * .625f, p.centerY())
+        send(MotionEvent.ACTION_MOVE, pick); send(MotionEvent.ACTION_UP, pick)
+        assertEquals("สวัสดีฉ", got)
+        field(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD); use(Lang.TH24)
+        val right = key.copy(second = key.second + 10)
+        send(MotionEvent.ACTION_DOWN, right); send(MotionEvent.ACTION_UP, right)
+        assertEquals("แ", got); assertFalse(view.composing); assertTrue(typist.raw.isEmpty())
+    }
+    @Test fun `Thai 24 expands choices and finishes the word when switching keyboards`() {
+        use(Lang.TH24); thaiKeys("สวัส")
+        val arrow = Triple(0, 370f, 20f)
+        send(MotionEvent.ACTION_DOWN, arrow); send(MotionEvent.ACTION_UP, arrow)
+        assertEquals(Layer.PICKS, view.layer); shot("thai24-expanded")
+        choose("สวัสดี"); assertEquals(Layer.LETTERS, view.layer)
+        thaiKeys("สวัส"); assertEquals("สวัสดีสวัส", got)
+        tap("GLOBE"); assertEquals(Lang.EN, view.lang); assertTrue(typist.raw.isEmpty())
+        type("a"); assertEquals("สวัสดีสวัสa", got)
+    }
     private fun flick(kana: String) = kana.forEach { c ->
         val k = view.board.keys.first { it.kind == Kind.KANA && c in it.text }; val i = k.text.indexOf(c); val s = Triple(0, k.cx, k.cy); val to = Triple(0, k.cx + listOf(0, -30, 0, 30, 0)[i], k.cy + listOf(0, 0, -30, 0, 30)[i])
         send(MotionEvent.ACTION_DOWN, s); if (i > 0) send(MotionEvent.ACTION_MOVE, to); send(MotionEvent.ACTION_UP, to); pause(100)

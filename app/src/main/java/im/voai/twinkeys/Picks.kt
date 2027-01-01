@@ -5,7 +5,7 @@ import android.graphics.Paint
 import android.text.TextPaint
 import android.widget.OverScroller
 
-/** The ways to write what was typed in Japanese or Chinese: one line above the keys that slides, and a page with all of them. */
+/** Conversion choices in a sliding row above the keys or on a full page. */
 class Picks(private val view: BoardView) {
     var items: List<String> = emptyList(); private set
     /** What the space bar puts in, or -1. */

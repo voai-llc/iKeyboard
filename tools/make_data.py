@@ -36,7 +36,7 @@ for l in open(f"{src}/th.txt", encoding="utf8"):
     if not re.fullmatch("[ก-ฮเ-ไ][ก-ฺเ-๎]{1,9}", w) or re.match("เธ(?!อ)|เน$", w): continue
     rude = re.search("เหี้ย|ควย|แม่ง|ชิบหาย|ตอแหล|^เย็ด|^ไอ้|^อีดอก|^อีตัว|^หี$", w)
     th[w] = (w, 0 if rude else int(20 * math.log(int(n))))
-for w in "ไทย ภาษา ภาษาไทย ประเทศไทย กรุงเทพ กรุงเทพฯ ข้าว น้ำ บ้าน วันนี้ พรุ่งนี้ ทำงาน โรงเรียน โทรศัพท์ ข้อความ พิมพ์".split():
+for w in "ไทย ภาษา ภาษาไทย ประเทศไทย กรุงเทพ กรุงเทพฯ ข้าว น้ำ บ้าน วันนี้ พรุ่งนี้ ทำงาน โรงเรียน โทรศัพท์ ข้อความ พิมพ์ แป้น แป้นพิมพ์".split():
     th[w] = (w, max(105, th.get(w, (w, 0))[1]))
 save("th", th)
 # These lists come from written text, so some of what people say in chats is missing.

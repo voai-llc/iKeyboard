@@ -160,7 +160,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     fun held(k: Key) = touches.values.any { it.key === k && (it.mode == Mode.KEY || it.mode == Mode.HELD || it.mode == Mode.POPUP) }
     fun strong(k: Key) = k.kind == Kind.RETURN && enter != Enter.RETURN && !composing
     /** Keys that show a preview right now. */
-    fun callouts(): List<Key> = if (!preview || !keysShown || layer == Layer.PAD || layer == Layer.PAD_SYMBOLS) emptyList()
+    fun callouts(): List<Key> = if (!preview || !keysShown || layer == Layer.PAD || layer == Layer.PAD_SYMBOLS || (typing == Lang.TH24 && layer == Layer.LETTERS)) emptyList()
         else (touches.values.filter { it.mode == Mode.KEY }.mapNotNull { it.key } + listOfNotNull(lingering)).filter { it.kind == Kind.CHAR || it.kind == Kind.KANA }.distinct()
     fun popupBox(): RectF? = popup?.let { RectF(it.x, it.y, it.x + it.w, it.y + 66) }
     fun menuBox(): RectF? = if (menu) RectF(4.5f, menuY, 233.5f, menuY + menuH) else null
@@ -366,6 +366,12 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         fill.color = if (strong) look.blue else if (down) look.held else look.key
         if (strong && down) fill.alpha = 170
         if (!glass) c.drawRoundRect(k.x, k.y, k.x + k.w, k.y + k.h, keyRadius, keyRadius, fill)
+        if (k.grouped) return drawGroup(c, k, ink)
+        if (typing == Lang.TH24 && !trackpad && (k.kind == Kind.SPACE || k.kind == Kind.RETURN && composing)) {
+            val size = if (k.kind == Kind.SPACE) 15f else 11f
+            label(c, if (composing) "รับคำเสนอ" else "วรรค", k.cx, k.cy + size * .32f * s, size * s, ink, k.w - 5)
+            return
+        }
         when (k.kind) {
             Kind.CHAR -> {
                 val pad = layer == Layer.PAD || layer == Layer.PAD_SYMBOLS
@@ -386,6 +392,18 @@ class BoardView(context: Context, private val host: Host) : View(context) {
             else -> {}
         }
     }
+
+    private fun drawGroup(c: Canvas, k: Key, ink: Int) {
+        val s = minOf(k.h / 39, k.w / 50, m.scale * grow)
+        val n = k.text.length / 2
+        for (i in 0 until n) {
+            val right = if (n == 1) k.cx < m.width / 2 else i == 1
+            val x = k.cx + (if (right) .19f else -.19f) * k.w
+            label(c, thaiLabel(k.text[k.text.lastIndex - i]), x, k.cy - 5.5f * s, 12 * s, ink)
+            label(c, thaiLabel(k.text[i]), x, k.cy + 13 * s, 17 * s, ink)
+        }
+    }
+    private fun thaiLabel(ch: Char) = if (ch.category == CharCategory.NON_SPACING_MARK) "◌$ch" else ch.toString()
 
     private fun enterIcon(c: Canvas, k: Key, color: Int) = when (enter) {
         Enter.RETURN -> icons.enter(c, k.cx, k.cy, color)
@@ -418,7 +436,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         val ch = t[0]
         val arabic = ch in '\u0600'..'\u06ff'
         when {
-            ch in 'ก'..'๎' -> label(c, if (ch.category == CharCategory.NON_SPACING_MARK) "◌$t" else t, x, y + 6f * s, 20 * s, color)
+            ch in 'ก'..'๎' -> label(c, thaiLabel(ch), x, y + 6f * s, 20 * s, color)
             arabic && ch.isLetter() -> label(c, t, x, y + 5.5f * s, 23 * s, color)
             ch.isLowerCase() -> label(c, t, x, y + 6.4f * s, 24 * s, color)
             ch.isLetter() -> label(c, t, x, y + 6.2f * s, 21.6f * s, color)
@@ -448,11 +466,12 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         if (!glass) { shade(c); fill.color = look.bubble; c.drawPath(path, fill) }
         p.items.forEachIndexed { i, t ->
             val x = p.x + 9 + (i + .5f) * p.cell
-            if (i == p.pick) { fill.color = if (glass) look.veil else look.pick; c.drawRoundRect(x - p.cell / 2, p.y + 9.5f, x + p.cell / 2, p.y + 56.5f, 10f, 10f, fill) }
+            val selected = typing == Lang.TH24 && layer == Layer.LETTERS && i == p.pick
+            if (i == p.pick) { fill.color = if (selected) look.blue else if (glass) look.veil else look.pick; c.drawRoundRect(x - p.cell / 2, p.y + 9.5f, x + p.cell / 2, p.y + 56.5f, 10f, 10f, fill) }
             when {
                 t.length > 1 && t[0] == '.' -> label(c, t, x, p.y + 39, 18f, look.ink)
                 layer == Layer.EMOJI -> label(c, t, x, p.y + 44, 29f, 0xFF000000.toInt())
-                else -> glyph(c, t, x, p.y + 33, .95f, look.ink)
+                else -> glyph(c, t, x, p.y + 33, .95f, if (selected) 0xFFFFFFFF.toInt() else look.ink)
             }
         }
     }
@@ -608,12 +627,16 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     private fun hold(t: Touch) {
         val k = t.key ?: return
         t.later(420) {
+            if (k.grouped) {
+                open(t, k.text.map { it.toString() }, 0, left + k.cx, k.y)
+                return@later
+            }
             val more = Layouts.more(shown(k), field, lang)
             if (more.isNotEmpty() && query == null) { open(t, more, more.indexOf(shown(k)).coerceAtLeast(0), left + k.cx, k.y) }
         }
     }
     private fun open(t: Touch, items: List<String>, pick: Int, cx: Float, keyTop: Float) {
-        val cell = minOf(36.8f, (full - 24) / items.size)
+        val cell = minOf(if (t.key?.grouped == true) 58f else 36.8f, (full - 24) / items.size)
         val w = items.size * cell + 18
         val x = (cx - 9 - (pick + .5f) * cell).coerceIn(3f, maxOf(3f, full - w - 3))
         popup = Popup(items, x, keyTop - 69, cell, pick); t.mode = Mode.POPUP; invalidate()
@@ -696,6 +719,11 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         val k = t.key
         if (t.mode == Mode.POPUP) { val p = popup; popup = null; if (p != null) { if (layer == Layer.EMOJI) host.emoji(p.items[p.pick]) else type(p.items[p.pick], t) }; return }
         if (k == null || (t.origin === k)) return
+        if (k.grouped) {
+            val code = 'a' + Thai24.groups.indexOf(k.text)
+            type(if (k.text.length == 4 && t.x - left > k.cx) code.uppercase() else code.toString(), t)
+            return
+        }
         when (k.kind) {
             Kind.KANA -> type(k.text[t.flick].toString(), t)
             Kind.MARK -> host.text("゛")
@@ -705,7 +733,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
             Kind.EMOJI -> show(Layer.EMOJI)
             Kind.MIC -> host.mic()
             Kind.HIDE -> host.hide()
-            Kind.GLOBE -> host.language(langs[(langs.indexOf(lang) + 1) % langs.size])
+            Kind.GLOBE -> if (langs.size == 1) host.otherKeyboards() else host.language(langs[(langs.indexOf(lang) + 1) % langs.size])
             Kind.SHIFT -> { shiftHeld = false; if (shiftUsed && shift == Shift.ON) shift = Shift.OFF }
             else -> {}
         }

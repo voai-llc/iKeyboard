@@ -27,12 +27,13 @@ class Words(input: InputStream, private val lang: Lang) {
     }
 
     private fun find(word: String): Int = low.binarySearch(word)
+    private fun first(prefix: String) = find(prefix).let { if (it < 0) -it - 1 else it }
     fun has(word: String) = find(word) >= 0
-    fun hasPrefix(prefix: String) = find(prefix).let { it >= 0 || low.getOrNull(-it - 1)?.startsWith(prefix) == true }
+    fun hasPrefix(prefix: String) = low.getOrNull(first(prefix))?.startsWith(prefix) == true
     fun display(word: String): String? = find(word).let { if (it >= 0) shown[it] else null }
 
     fun complete(prefix: String, count: Int): List<String> {
-        var i = find(prefix); if (i < 0) i = -i - 1
+        var i = first(prefix)
         val best = ArrayList<Int>()
         while (i < low.size && low[i].startsWith(prefix)) {
             if (freq[i] > 0 && low[i] != prefix) {
@@ -42,6 +43,25 @@ class Words(input: InputStream, private val lang: Lang) {
             i++
         }
         return best.map { shown[it] }
+    }
+
+    /** Each tap can stand for any letter on that key. A held key has just one choice. */
+    fun matching(keys: List<String>, literal: String): List<String> {
+        val best = ArrayList<Pair<String, Int>>()
+        for (c in keys.first()) {
+            var i = first(c.toString())
+            while (i < low.size && low[i][0] == c) {
+                val word = low[i]
+                val weight = freq[i++]
+                if (weight == 0 || word.length < keys.size || keys.indices.any { word[it] !in keys[it] }) continue
+                // Prefer a whole word, then frequency and the side of each key that was tapped.
+                val score = weight + 6 * keys.indices.count { word[it] == literal[it] } +
+                    if (word.length == keys.size) 120 else -6 * (word.length - keys.size)
+                val at = best.indexOfFirst { it.second < score }.let { if (it < 0) best.size else it }
+                if (at < 24) { best.add(at, word to score); if (best.size > 24) best.removeAt(24) }
+            }
+        }
+        return best.map { it.first }
     }
     /** How likely it is that [prefix] is just the beginning of [word]. */
     fun promise(word: String, prefix: String) = find(lang.down(word)).let { if (it < 0) 0 else rank(it, prefix) }
@@ -191,7 +211,7 @@ object Suggest {
         Lang.EN to "I The I'm", Lang.AR to "أنا السلام هل", Lang.ID to "aku saya ini", Lang.MS to "saya aku ini", Lang.TL to "ako ang hindi",
         Lang.ES to "yo no que", Lang.PT to "eu não o", Lang.FR to "je c'est les", Lang.DE to "ich das die", Lang.IT to "io non il", Lang.NL to "ik het de",
         Lang.PL to "ja nie to", Lang.TR to "ben bu bir", Lang.RU to "я не это", Lang.TH to "สวัสดี ผม ฉัน", Lang.KO to "나 오늘 네", Lang.JA to "私 今日 ありがとう はい お疲れ様です", Lang.JR to "私 今日 ありがとう はい お疲れ様です", Lang.ZH to "我 你 好的 在 谢谢", Lang.ZT to "我 你 好的 在 謝謝").mapValues { it.value.split(' ') }
-    fun first(lang: Lang) = starts[lang]!!
+    fun first(lang: Lang) = starts[if (lang == Lang.TH24) Lang.TH else lang]!!
     private val follow = mapOf(Lang.EN to mapOf(
         "i" to "am have don't", "i'm" to "not going so", "you" to "are can have", "how" to "are is do", "are" to "you the not", "thank" to "you God goodness",
         "the" to "first same best", "to" to "be the get", "of" to "the course a", "in" to "the a my", "on" to "the my a", "what" to "is are do", "good" to "morning night luck",
@@ -223,7 +243,7 @@ object Suggest {
     /** Suggestions for the word being typed, or for the next word when [typed] is empty. */
     fun bar(words: Words?, learned: Learned, lang: Lang, before: String, typed: String, capital: Boolean, correct: Boolean, refused: Set<String>): List<Suggestion> {
         if (typed.isEmpty()) {
-            val list = (learned.after(before) + (follow[lang]?.get(lang.down(before))?.split(' ') ?: emptyList()) + starts[lang]!!).distinctBy { lang.down(it) }.take(3)
+            val list = (learned.after(before) + (follow[lang]?.get(lang.down(before))?.split(' ') ?: emptyList()) + first(lang)).distinctBy { lang.down(it) }.take(3)
             return list.map { w -> Suggestion(if (capital) lang.title(w) else if (w == "The") "the" else w, Slot.PLAIN) }
         }
         words ?: return emptyList()

@@ -54,6 +54,7 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
     private fun clear() { raw = ""; mark = -1; found = null; sound.clear(); wrote.clear() }
     private fun shown(): String = when (lang.way) {
         Way.HANGUL -> Hangul.join(raw)
+        Way.THAI24 -> if (raw.isEmpty()) "" else ways().firstOrNull()?.text ?: Thai24.literal(raw)
         Way.KANA, Way.ROMAJI -> ways().getOrNull(mark)?.let { it.text + raw.drop(it.used) } ?: Kana.show(raw)
         else -> raw
     }
@@ -75,14 +76,21 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
         found?.let { if (it.first == raw) return it.second }
         return look(raw, said, engine, learned, lang)
     }
-    private fun look(raw: String, said: String, engine: Engine?, learned: Learned, lang: Lang): List<Cand> = if (raw.isEmpty()) (if (said.isEmpty()) Suggest.first(lang) else learned.after(said).take(8)).map { Cand(it, 0) }
-        else (learned.after("~$raw").take(3).map { Cand(it, raw.length) } + (engine?.find(raw) ?: emptyList())).distinctBy { it.text }
+    private fun look(raw: String, said: String, engine: Engine?, learned: Learned, lang: Lang): List<Cand> {
+        if (raw.isEmpty()) return (if (said.isEmpty()) Suggest.first(lang) else learned.after(said).take(8)).map { Cand(it, 0) }
+        val saved = learned.after("~$raw").take(3).map { Cand(it, raw.length) }
+        val all = (saved + engine?.find(raw).orEmpty()).distinctBy { it.text }
+        if (lang != Lang.TH24 || all.isEmpty()) return all
+        // A remembered completion can be offered, but must not add untapped letters.
+        val shown = if (settings.on(Settings.CORRECT)) all.firstOrNull { it.text.length == raw.length } else null
+        return (listOf(shown ?: Cand(Thai24.literal(raw), raw.length)) + all).distinctBy { it.text }
+    }
     fun forget() { said = ""; found = null }
     fun ready() = found?.takeIf { it.first == raw }?.second
     /** The same as [ways], to work out on another thread. */
     fun asking(): () -> List<Cand> { val r = raw; val s = said; val e = engine; val l = learned; val g = lang; return { look(r, s, e, l, g) } }
     /** The way that the next space takes, or has taken. */
-    val at get() = if (raw.isEmpty()) -1 else if (lang.way == Way.PINYIN) 0 else mark
+    val at get() = if (raw.isEmpty()) -1 else if (lang.way == Way.PINYIN || lang == Lang.TH24) 0 else mark
     fun remember(raw: String, all: List<Cand>) { found = raw to all }
     /** Puts in one of [ways]. What it does not stand for stays. */
     fun take(c: Cand) {
@@ -97,6 +105,21 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
         i.endBatchEdit()
     }
     private fun takeAll() { ways().firstOrNull { it.used == raw.length }?.let { take(it) } ?: settle() }
+    val canPredictThai get() = wordy && !careful && settings.on(Settings.PREDICT)
+    private fun thai(s: String) {
+        val c = connection() ?: return
+        undo = null; autoSpace = false; spaceAt = 0
+        val ch = s.singleOrNull()
+        if (!canPredictThai || engine == null || ch == null || (ch.lowercaseChar() !in 'a'..'x' && (ch !in 'ก'..'๎' || ch in "ๆฯ฿"))) {
+            settle(); said = ""; c.commitText(if (ch == null) s else Thai24.literal(s), 1); return
+        }
+        var all = ways(raw + s)
+        // A key that cannot continue this word starts the next one, with no space.
+        if (all.isEmpty() && raw.isNotEmpty()) { settle(); all = ways(s) }
+        raw += s
+        remember(raw, all)
+        show()
+    }
     private fun sounds(s: String) {
         val c = connection() ?: return
         undo = null; autoSpace = false; spaceAt = 0
@@ -127,7 +150,7 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
 
     private fun lastWord(text: String, typing: Boolean = false): String {
         val run = text.takeLastWhile(::part)
-        if (lang != Lang.TH || run.isEmpty()) return run
+        if (!lang.thai || run.isEmpty()) return run
         if (typing) drawn?.first?.let { if (run.endsWith(it)) return it }
         val breaks = BreakIterator.getWordInstance(java.util.Locale.forLanguageTag("th"))
         breaks.setText(run)
@@ -215,6 +238,7 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
     }
 
     fun text(s: String) {
+        if (lang == Lang.TH24) return thai(s)
         if (lang.converts) return sounds(s)
         if (lang.way == Way.HANGUL && s.length == 1 && Hangul.part(s[0])) return hangul(s)
         settle(); undo = null
@@ -237,7 +261,7 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
         if (lang.converts) {
             undo = null
             if (raw.isEmpty()) { said = ""; connection()?.commitText(if (lang.japanese) "　" else " ", 1) }
-            else if (lang.way == Way.PINYIN) ways().firstOrNull()?.let { take(it) } ?: settle()
+            else if (lang.way == Way.PINYIN || lang == Lang.TH24) ways().firstOrNull()?.let { take(it) } ?: settle()
             else { val all = ways(); if (all.isEmpty()) settle() else { remember(raw, all); mark = (mark + 1) % all.size; show() } }
             return
         }
@@ -291,13 +315,13 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
     }
     private fun word(b: String): Int {
         val t = b.trimEnd()
-        val n = if (lang == Lang.TH) lastWord(t).length else t.takeLastWhile { !it.isWhitespace() }.length
+        val n = if (lang.thai) lastWord(t).length else t.takeLastWhile { !it.isWhitespace() }.length
         if (n == 0 && t.isNotEmpty()) return last(b)
         return maxOf(1, b.length - t.length + n)
     }
     /** Length of the last thing that looks like one character, such as a whole flag or family emoji. */
     private fun last(b: String): Int {
-        if (lang == Lang.TH && b.last() in 'ก'..'๎') return 1 // Remove one vowel or tone mark at a time.
+        if (lang.thai && b.last() in 'ก'..'๎') return 1 // Remove one vowel or tone mark at a time.
         val i = BreakIterator.getCharacterInstance(); i.setText(b); val end = i.last(); return maxOf(1, end - i.previous())
     }
 
@@ -319,6 +343,7 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
         }
     }
     fun enter() {
+        if (lang == Lang.TH24 && raw.isNotEmpty()) return takeAll()
         val open = raw.isNotEmpty(); settle()
         if (open && lang.converts) return // The first tap only says that the text is right.
         said = ""

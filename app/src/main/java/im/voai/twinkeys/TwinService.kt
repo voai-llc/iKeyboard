@@ -68,8 +68,10 @@ class TwinService : InputMethodService(), Host {
 
     private fun loadWords(lang: Lang) {
         typist.settle(); typist.forget()
-        typist.lang = lang; typist.words = lists[lang]; typist.learned = learnedFor(lang)
-        if (lang.converts) {
+        val list = if (lang == Lang.TH24) Lang.TH else lang
+        typist.lang = lang; typist.words = lists[list]; typist.learned = learnedFor(lang)
+        if (lang == Lang.TH24) typist.engine = typist.words?.let(::Thai24)
+        else if (lang.converts) {
             val name = if (lang.japanese) "ja.bin" else "${lang.code}.bin"
             typist.engine = engine?.takeIf { it.first == name }?.second
             if (typist.engine == null) work.execute {
@@ -78,9 +80,16 @@ class TwinService : InputMethodService(), Host {
             }
             return
         }
-        if (lists[lang] == null) work.execute {
-            val w = Words(assets.open("${lang.code}.txt"), lang)
-            main.post { lists[lang] = w; if (typist.lang == lang) { typist.words = w; refresh() } }
+        if (lists[list] == null) work.execute {
+            val w = Words(assets.open("${list.code}.txt"), list)
+            main.post {
+                lists[list] = w
+                if (typist.lang == lang) {
+                    typist.words = w
+                    if (lang == Lang.TH24) typist.engine = Thai24(w)
+                    refresh()
+                }
+            }
         }
     }
 
@@ -226,7 +235,7 @@ class TwinService : InputMethodService(), Host {
         ending = null; if (!late) cursorAt = -2; placeGhost()
         if (typist.lang.converts) {
             v.bar = emptyList(); val raw = typist.raw
-            if (raw.isEmpty() && !settings.on(Settings.PREDICT)) { v.offerWays(emptyList(), -1, false); return }
+            if (raw.isEmpty() && (!settings.on(Settings.PREDICT) || typist.lang == Lang.TH24 && !typist.canPredictThai)) { v.offerWays(emptyList(), -1, false); return }
             val done = typist.ready()
             if (done != null) { v.offerWays(done.map { it.text }, typist.at, raw.isNotEmpty()); return }
             val ask = typist.asking()
