@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <input-method xmlns:android="http://schemas.android.com/apk/res/android" android:settingsActivity="im.voai.twinkeys.SetupActivity" android:supportsSwitchingToNextInputMethod="true">
-    <subtype android:label="English, Arabic, Indonesian and more" android:imeSubtypeLocale="en_US" android:imeSubtypeMode="keyboard" android:isAsciiCapable="true" />
+    <subtype android:label="iKeyboard, all languages" android:imeSubtypeLocale="en_US" android:imeSubtypeMode="keyboard" android:isAsciiCapable="true" />
 </input-method>

@@ -52,16 +52,24 @@ class PickActivity : Activity() {
         val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
         window.insetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
 
-        page.addView(TextView(this).apply { text = "‹  iKeyboard"; textSize = 17f; setTextColor(blue); gravity = Gravity.CENTER_VERTICAL; minHeight = 48.dp(); setPadding(4.dp(), 0, 24.dp(), 0); contentDescription = "Back"; setOnClickListener { finish() } }, LinearLayout.LayoutParams(-2, -2))
+        page.addView(TextView(this).apply { text = "‹  Back"; textSize = 17f; setTextColor(blue); gravity = Gravity.CENTER_VERTICAL; minHeight = 48.dp(); setPadding(4.dp(), 0, 24.dp(), 0); contentDescription = "Back"; setOnClickListener { finish() } }, LinearLayout.LayoutParams(-2, -2))
         page.addView(TextView(this).apply { text = choice.title; textSize = 34f; setTextColor(ink); typeface = bold; setPadding(4.dp(), 4.dp(), 4.dp(), 12.dp()) })
         page.addView(EditText(this).apply {
             hint = "Type here to try it"; textSize = 17f; setTextColor(ink); setHintTextColor(gray); setPadding(16.dp(), 13.dp(), 16.dp(), 13.dp()); background = round(paper, 22f)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 6.dp() })
 
+        if (choice === Settings.STYLE) page.addView(TextView(this).apply {
+            text = "One tap sets the keys like the keyboard you know: the bottom row, the symbols, and the shape of the keys. Your size, colors and languages stay."
+            textSize = 15f; setTextColor(gray); setPadding(4.dp(), 6.dp(), 4.dp(), 2.dp())
+        })
+        if (choice === Settings.ORDER) page.addView(TextView(this).apply {
+            text = "Where the letters are when you type in English. Other languages keep their own layout."
+            textSize = 15f; setTextColor(gray); setPadding(4.dp(), 6.dp(), 4.dp(), 2.dp())
+        })
         // Older Android has no colors from the wallpaper.
         val some = choice.names.indices.filter { choice !== Settings.COLOR || it != 1 || Look.wallpaper(this) != null }
-        val columns = if (choice === Settings.SYMBOLS || choice === Settings.BAR) 1 else 2
+        val columns = if (choice === Settings.SYMBOLS || choice === Settings.BAR || choice === Settings.STYLE || choice === Settings.ORDER) 1 else 2
         val picture = Picture(this, choice, dark)
         val screen = resources.displayMetrics.widthPixels; val wide = (minOf(screen, 560.dp()) - 32.dp() - (columns - 1) * 12.dp()) / columns
         for (line in some.chunked(columns)) {
@@ -71,6 +79,10 @@ class PickActivity : Activity() {
                 row.addView(card, LinearLayout.LayoutParams(wide, -2).apply { if (n > 0) marginStart = 12.dp() })
             }
         }
+        if (choice === Settings.STYLE) page.addView(TextView(this).apply {
+            text = "Customize the Keys  ›"; textSize = 17f; setTextColor(blue); gravity = Gravity.CENTER; minHeight = 52.dp(); background = round(paper, 22f); isFocusable = true
+            setOnClickListener { startActivity(android.content.Intent(context, SetupActivity::class.java).putExtra(SetupActivity.PAGE, "keys")) }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 16.dp() })
         mark()
     }
     override fun onDestroy() { super.onDestroy(); sounds.close() }
@@ -107,14 +119,14 @@ class PickActivity : Activity() {
         }
     }
 
-    /** Draws the real keyboard, small, with one answer tried on and the rest as the user has it. */
+    /** Draws the real keyboard, small, with one answer tried on and the rest as the user has it. Always in English, like the app. */
     private class Picture(private val c: Context, private val choice: Choice, private val night: Boolean) {
         private val board = BoardView(c, SetupActivity.Nobody)
         private val d = c.resources.displayMetrics.density
         private val learned = Learned(File(c.cacheDir, "none"))
 
         fun of(i: Int, width: Int): Bitmap = when (choice) {
-            Settings.VOLUME, Settings.BUZZ -> bars(i, width)
+            Settings.VOLUME, Settings.BUZZ, Settings.HOLD, Settings.ERASE, Settings.GLIDE, Settings.KEEP -> bars(i, width)
             Settings.SYMBOLS -> join(keyboard(i, (width - (10 * d).toInt()) / 2, Layer.NUMBERS), keyboard(i, (width - (10 * d).toInt()) / 2, Layer.SYMBOLS), width)
             else -> keyboard(i, width, Layer.LETTERS)
         }
@@ -122,14 +134,15 @@ class PickActivity : Activity() {
         private fun keyboard(i: Int, width: Int, layer: Layer): Bitmap {
             val s = Settings(c, choice to i); val m = c.resources.displayMetrics; val full = minOf(m.widthPixels, m.heightPixels)
             board.canPaste = s.on(Settings.PASTE); board.langs = s.langs; board.dress(s, night)
-            board.setup(s.lang, Field.TEXT, board.langs.size > 1, Enter.SEND, 0); board.unlockShift(); if (layer != Layer.LETTERS) board.turn(layer)
-            board.bar = Suggest.bar(null, learned, s.lang, "", "", false, false, emptySet())
+            board.setup(Lang.EN, Field.TEXT, board.langs.size > 1, Enter.SEND, 0); board.unlockShift(); if (layer != Layer.LETTERS) board.turn(layer)
+            board.demo = if (choice === Settings.POPUP) "d" else null
+            board.bar = Suggest.bar(null, learned, Lang.EN, "", "", false, false, emptySet())
             board.measure(View.MeasureSpec.makeMeasureSpec(full, View.MeasureSpec.EXACTLY), 0); board.layout(0, 0, board.measuredWidth, board.measuredHeight)
             val scale = width.toFloat() / full; val tall = board.height - board.panelTopPx
             // For the height, every card shows the same piece of the screen, so that they can be compared.
-            val room = if (choice === Settings.HEIGHT) (maxOf(m.widthPixels, m.heightPixels) * .56f).toInt() else tall + (10 * d).toInt()
+            val room = if (choice === Settings.HEIGHT || choice === Settings.CHIN) maxOf((maxOf(m.widthPixels, m.heightPixels) * .56f).toInt(), tall) else tall + (10 * d).toInt()
             // Corners and letters are looked at from closer by: only the upper left of the keyboard.
-            val zoom = if (choice === Settings.CORNERS || choice === Settings.LETTERS) 1.9f else 1f
+            val zoom = if (choice === Settings.CORNERS || choice === Settings.LETTERS || choice === Settings.POPUP) 1.9f else 1f
             val b = Bitmap.createBitmap(width, maxOf(1, (room * scale).toInt()), Bitmap.Config.ARGB_8888)
             Canvas(b).apply { drawColor(if (board.look.dark) 0xFF0B0B0D.toInt() else 0xFFF7F7FA.toInt()); scale(scale * zoom, scale * zoom); translate(0f, (room - board.height).toFloat()); board.draw(this) }
             return b

@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,6 +34,8 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import com.kyant.backdrop.highlight.HighlightStyle
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
@@ -139,22 +140,21 @@ class Glass(context: Context, private val board: BoardView) {
                     highlight = { Highlight(width = .8.dp, alpha = if (dark) .22f else .75f, style = HighlightStyle.Plain) }, shadow = { Shadow(radius = 10.dp, color = Color.Black.copy(alpha = .09f)) },
                     onDrawSurface = { drawRect(tone(look, live).copy(alpha = if (live) .38f else .62f)) }
                 ))
-                if (board.keysShown) for (k in b.keys) if (!k.strip) key(k.row, k.x, k.w) {
-                    val c = when { board.strong(k) -> Color(look.blue).copy(alpha = if (board.held(k)) .65f else .92f)
-                        board.held(k) -> if (dark) Color.White.copy(alpha = .06f) else Color.White.copy(alpha = .34f)
-                        else -> if (dark) Color.White.copy(alpha = .16f) else Color.White.copy(alpha = .96f) }
-                    Cap(behind, board.leftPt + k.x, BoardView.HEAD + k.y, k.w, k.h, board.keyRadius, c, dark, board.held(k))
+                // The panel behind the keys has one color, so there is nothing for them to bend or blur. Plain shapes look the
+                // same, and spare the phone some thirty glass effects for every key press.
+                if (board.keysShown) Canvas(Modifier.fillMaxSize()) {
+                    frame; val under = tone(look, live).copy(alpha = if (live) .25f else .46f)
+                    for (k in board.board.keys) if (!k.strip && (!board.bare(k) || board.held(k))) {
+                        val held = board.held(k); val at = Offset((board.leftPt + k.x).dp.toPx(), (BoardView.HEAD + k.y).dp.toPx()); val size = Size(k.w.dp.toPx(), k.h.dp.toPx())
+                        val round = CornerRadius(minOf(board.radius(k), k.h / 2, k.w / 2).dp.toPx())
+                        drawRoundRect(under, at, size, round); drawRoundRect(cap(k, held, look), at, size, round)
+                    }
                 }
                 val fix = board.fixSlot
                 if (fix >= 0) { val w = board.slotW; Cap(behind, board.leftPt + fix * w + 3, BoardView.HEAD + m.bar / 2 - 18, w - 6, 36f, 18f, if (dark) Color.White.copy(alpha = .16f) else Color.White.copy(alpha = .9f), dark, false) }
                 Canvas(Modifier.fillMaxSize()) { frame; drawIntoCanvas { board.drawBase(it.nativeCanvas) } }
             }
             val tint = Color(look.float)
-            for (k in board.callouts()) key(k) {
-                val b = board.calloutBox(k)
-                Box(Modifier.offset((board.leftPt + b.left).dp, (b.top + BoardView.HEAD).dp).size(b.width().dp, b.height().dp).drawBackdrop(whole, { RoundedCornerShape(board.calloutRadius.dp) }, { vibrancy(); blur(10.dp.toPx()) },
-                    highlight = null, shadow = { Shadow(16.dp, DpOffset(0.dp, 3.dp), Color.Black.copy(alpha = if (dark) .30f else .13f)) }, onDrawSurface = { drawRect(tint.copy(alpha = .96f)) }))
-            }
             Canvas(Modifier.fillMaxSize()) { frame; drawIntoCanvas { board.drawOver(it.nativeCanvas, 0) } }
             board.popupBox()?.let { Pop(.9f, it.centerX(), it.bottom) { Lens(whole, it, tint.copy(alpha = .90f), 14f); Over(1) } }
             board.menuBox()?.let { Pop(.5f, 42f, it.bottom) { Lens(whole, it, tint.copy(alpha = .84f), 20f); Over(2) } }
@@ -180,6 +180,12 @@ class Glass(context: Context, private val board: BoardView) {
             highlight = { Highlight(width = .8.dp, alpha = if (board.look.dark) .35f else .9f, style = HighlightStyle.Plain) }, shadow = { Shadow(20.dp, DpOffset(0.dp, 4.dp), Color.Black.copy(alpha = .20f)) }, onDrawSurface = { drawRect(tint) })
     )
 
+    private fun cap(k: Key, held: Boolean, look: Look) = when {
+        board.strong(k) -> Color(look.blue).copy(alpha = if (held) .65f else .92f)
+        board.side(k) -> if (look.dark) Color.White.copy(alpha = if (held) .18f else .105f) else Color(if (held) look.key else look.side).copy(alpha = .9f)
+        held -> Color.White.copy(alpha = if (look.dark) .06f else .34f)
+        else -> Color.White.copy(alpha = if (look.dark) .16f else .96f)
+    }
     private fun tone(look: Look, live: Boolean) = Color(look.tone(live))
 
     private fun DrawScope.background(look: Look, live: Boolean) {

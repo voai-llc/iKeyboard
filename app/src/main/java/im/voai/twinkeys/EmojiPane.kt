@@ -52,7 +52,7 @@ class EmojiPane(private val view: BoardView) {
     var pressed: Emoji? = null
 
     private val top get() = 70f * m.scale
-    private val bottom get() = m.keysBottom + (if (m.compact) 0f else 14f * m.scale)
+    private val bottom get() = m.keysBottom + (if (m.compact) 0f else minOf(14f * m.scale, m.iconY - 12).coerceAtLeast(0f))
     private val rowH get() = (bottom - top) / rows
     private val barY get() = m.keysBottom + m.iconY + 4
 

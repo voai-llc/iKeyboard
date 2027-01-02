@@ -13,7 +13,7 @@ import java.io.File
 
 class Clip(val text: String, val time: Long, var pinned: Boolean)
 
-/** Text copied on this phone. Kept in the app's private storage: 25 entries, a day long unless pinned. */
+/** Text copied on this phone. Kept in the app's private storage: 25 entries, as long as [Settings.KEEP] says unless pinned. */
 class ClipStore(private val context: Context, private val settings: Settings) {
     private val file = File(context.filesDir, "clips.json")
     private val board = context.getSystemService(ClipboardManager::class.java)
@@ -54,7 +54,7 @@ class ClipStore(private val context: Context, private val settings: Settings) {
         clips.add(0, Clip(text, time, was?.pinned ?: false)); save()
     }
     fun list(): List<Clip> {
-        val old = System.currentTimeMillis() - 24 * 3600_000L
+        val old = System.currentTimeMillis() - Settings.HOURS[settings.at(Settings.KEEP)] * 3600_000L
         if (clips.removeAll { !it.pinned && it.time < old }) save()
         return clips.sortedByDescending { it.pinned }
     }
@@ -75,23 +75,36 @@ class ClipPane(private val view: BoardView) {
     private var scroll = 0f
     private val scroller = OverScroller(view.context)
     private val row = 48f
+    private val head = 28f
     private val top = 44f
     private val bottom get() = m.keysBottom + if (m.compact) 0f else 8f
     private val barY get() = m.keysBottom + m.iconY + 2
-    private val most get() = maxOf(0f, clips.size * row - (bottom - top))
+    private val most get() = maxOf(0f, tall - (bottom - top))
+    /** What is in the list and where it starts: a [Clip], or the heading over some of them. */
+    private var lines: List<Pair<Any, Float>> = emptyList()
+    private var tall = 0f
 
     fun open(width: Float, m: Metrics, clips: List<Clip>) { this.width = width; this.m = m; update(clips); scroll = 0f }
-    fun update(c: List<Clip>) { clips = c; scroll = scroll.coerceIn(0f, most) }
+    fun update(c: List<Clip>) {
+        clips = c; val (pinned, recent) = c.partition { it.pinned }; val all = ArrayList<Pair<Any, Float>>(); tall = 0f
+        for ((name, some) in listOf("Pinned" to pinned, "Recent" to recent)) if (some.isNotEmpty()) {
+            // Without pins there is nothing to tell apart.
+            if (pinned.isNotEmpty()) { all += name to tall; tall += head }
+            for (x in some) { all += x to tall; tall += row }
+        }
+        lines = all; scroll = scroll.coerceIn(0f, most)
+    }
 
     fun draw(c: Canvas, look: Look, text: TextPaint, icons: Icons) {
         text.textAlign = Paint.Align.LEFT; text.color = look.ink; text.textSize = 17f; text.isFakeBoldText = true; text.letterSpacing = .02f
         c.drawText("Clipboard", 20f, 30f, text); text.isFakeBoldText = false
         if (clips.any { !it.pinned }) { text.textAlign = Paint.Align.RIGHT; text.color = look.blue; c.drawText("Clear", width - 20, 30f, text) }
-        if (clips.isEmpty()) { text.textAlign = Paint.Align.CENTER; text.color = look.soft; text.textSize = 15f; c.drawText("Text you copy shows up here for a day", width / 2, (top + bottom) / 2, text) }
+        if (clips.isEmpty()) { text.textAlign = Paint.Align.CENTER; text.color = look.soft; text.textSize = 15f; c.drawText("Text you copy shows up here", width / 2, (top + bottom) / 2, text) }
         c.save(); c.clipRect(0f, top, width, bottom)
-        clips.forEachIndexed { i, clip ->
-            val y = top + i * row - scroll
-            if (y > bottom || y + row < top) return@forEachIndexed
+        for ((clip, at) in lines) {
+            val y = top + at - scroll
+            if (y > bottom || y + row < top) continue
+            if (clip !is Clip) { text.textAlign = Paint.Align.LEFT; text.color = look.soft; text.textSize = 13.5f; c.drawText(clip as String, 22f, y + head - 9, text); continue }
             text.color = look.key; if (view.glass) text.alpha = if (look.dark) 150 else 215
             c.drawRoundRect(10f, y + 2, width - 10, y + row - 2, 13f, 13f, text)
             text.textAlign = Paint.Align.LEFT; text.color = look.ink; text.textSize = 16f
@@ -113,7 +126,7 @@ class ClipPane(private val view: BoardView) {
         x > width - 70 -> Hit.DELETE
         else -> Hit.NONE
     }
-    fun at(y: Float) = clips.getOrNull(((y - top + scroll) / row).toInt())
+    fun at(y: Float) = (y - top + scroll).let { p -> lines.lastOrNull { it.second <= p }?.takeIf { p < tall }?.first as? Clip }
     /** 0: the text, 1: the pin, 2: the cross. */
     fun part(x: Float) = if (x > width - 55) 2 else if (x > width - 98) 1 else 0
     fun move(dy: Float) { scroll = (scroll + dy).coerceIn(0f, most); view.invalidate() }

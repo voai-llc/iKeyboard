@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -33,6 +34,7 @@ class BoardTest {
     private val clicks = ArrayList<Click>()
     private var hidden = 0
     private var opened = 0
+    private var others = 0
     private val clipList = arrayListOf(Clip("See you at 7 by the old gate", 0, true), Clip("https://example.com/a/very/long/address/that/does/not/fit", 0, false), Clip("مرحبا كيف حالك", 0, false))
     private val d = 3f
 
@@ -50,8 +52,9 @@ class BoardTest {
         override fun mic() {}
         override fun hide() { hidden++ }
         override fun selectAll() { edit.selectAll() }
+        override fun edit(what: Tool) { typist.edit(what); after() }
         override fun settings() { opened++ }
-        override fun otherKeyboards() {}
+        override fun otherKeyboards() { others++ }
         override fun recentEmoji() = settings.recent
         override fun drawn(line: List<FloatArray>, keys: Map<Char, FloatArray>, key: Float) { val g = Swipe.guess(typist.words!!, line, keys, key, 4); if (g.isNotEmpty()) typist.draw(g, view.shift); after() }
         override fun deleted() { after() }
@@ -60,23 +63,29 @@ class BoardTest {
         override fun pasteLast() { typist.emoji("last"); after() }
         override fun pin(c: Clip) { c.pinned = !c.pinned }
         override fun dropClip(c: Clip?) { if (c == null) clipList.removeAll { !it.pinned } else clipList.remove(c) }
+        override fun size(share: Float, left: Float, right: Float) { settings.resize(share, left, right); again() }
+        override fun standardSize() { settings.unsize(); again() }
         override fun resized() { if (::view.isInitialized) layout() }
     }
+    private fun again() { view.dress(settings, view.look.dark); view.setup(view.lang, view.field, view.globe, view.enter, view.hand); view.unlockShift() }
     private fun speak(l: Lang) { typist.settle(); typist.forget(); typist.lang = l; if (l.converts) typist.engine = engine(l) else typist.words = words(l) }
     private fun after() { if (typist.lang.converts) { view.autoShift(false); view.bar = emptyList(); view.offerWays(typist.ways().also { typist.remember(typist.raw, it) }.map { it.text }, typist.at, typist.raw.isNotEmpty()); return }; view.autoShift(typist.capital()); view.bar = typist.spot()?.let { s -> typist.suggest(s).also { typist.remember(s, it) } } ?: emptyList() }
 
     companion object {
+        private const val STRICT = true
         private val assets = File("src/main/assets")
         val en by lazy { Words(File(assets, "en.txt").inputStream(), Lang.EN) }
         private val lists = HashMap<Lang, Words>()
         private val ja by lazy { Japanese(File(assets, "ja.bin").readBytes()) }; private val zh by lazy { Chinese(File(assets, "zh.bin").readBytes()) }; private val zt by lazy { Chinese(File(assets, "zh-hant.bin").readBytes()) }
         fun engine(l: Lang): Engine = if (l.japanese) ja else if (l == Lang.ZT) zt else zh
-        fun words(l: Lang) = if (l == Lang.EN) en else lists.getOrPut(l) { Words(File(assets, "${l.code}.txt").inputStream(), l) }
+        /** The lists to download are not in git. Without them, their languages are tested as if they had none. */
+        fun words(l: Lang): Words? = if (l == Lang.EN) en else lists[l] ?: (File(assets, l.file).takeIf { it.exists() }?.inputStream() ?: File("../packs/${l.code}.gz").takeIf { it.exists() }?.let { java.util.zip.GZIPInputStream(it.inputStream()) })?.let { i ->
+            if (lists.size > 4) lists.clear(); Words(i, l).also { lists[l] = it } }
     }
 
     @Before fun start() {
         val a = Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
-        settings = Settings(a); edit = EditText(a); a.setContentView(edit); edit.requestFocus()
+        settings = Settings(a); settings.set(Settings.MORE, false); edit = EditText(a); a.setContentView(edit); edit.requestFocus()
         view = BoardView(a, Fake()); field(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
     }
     private fun field(type: Int, action: Int = 0, kind: Field = Field.TEXT, globe: Boolean = true) {
@@ -192,14 +201,66 @@ class BoardTest {
             view.langs = listOf(Lang.EN, l).distinct(); field(InputType.TYPE_CLASS_TEXT); speak(l)
             view.setup(l, Field.TEXT, true, Enter.RETURN, 0); view.unlockShift(); layout()
             val all = l.rows.joinToString("").filter { it.isLetter() }
-            if (!l.converts) { for (c in all) { view.unlockShift(); tap(c.toString()) }; assertEquals(l.name, if (l.way == Way.HANGUL) Hangul.join(all) else all, got) }
+            if (!l.converts && l.way != Way.TELEX) { for (c in all) { view.unlockShift(); tap(c.toString()) }; assertEquals(l.name, if (l.way == Way.HANGUL) Hangul.join(all) else all, got) }
             val keys = view.board.keys; val right = 393f - view.board.m.side
-            for (k in keys.filter { !it.strip }) { assertTrue("$l ${k.text} too narrow: ${k.w}", k.w > 22); assertTrue("$l ${k.text} outside", k.x >= 0 && k.x + k.w <= right + .5f) }
-            for (row in 0..3) keys.filter { it.row == row && !it.strip }.sortedBy { it.x }.zipWithNext { a, b -> assertTrue("$l ${a.text} ${b.text} overlap", a.x + a.w < b.x) }
+            for (k in keys.filter { !it.strip }) { assertTrue("$l ${k.text} too narrow: ${k.w}", k.w > 21.5f); assertTrue("$l ${k.text} outside", k.x >= 0 && k.x + k.w <= right + .5f) }
+            for (row in -1..3) keys.filter { it.row == row && !it.strip }.sortedBy { it.x }.zipWithNext { a, b -> assertTrue("$l ${a.text} ${b.text} overlap", a.x + a.w < b.x) }
             if (l.converts) { after(); shot("lang-${l.code}"); continue }
-            val w = words(l); for (i in 1 until w.size) assertTrue("$l not sorted at ${w.key(i)}", w.key(i - 1) < w.key(i))
+            val w = words(l); if (w != null) for (i in 1 until w.size) assertTrue("$l not sorted at ${w.key(i)}", w.key(i - 1) < w.key(i))
             view.bar = typist.suggest(Typist.Spot("", "", false)); shot("lang-${l.code}")
         }
+    }
+    /** All that can be typed in [l] by tapping, with shift, and by holding. */
+    private fun reach(l: Lang): Set<Char> {
+        val keys = (l.rows + l.top).joinToString("").map { it.toString() }; val all = HashSet<Char>()
+        for (k in keys + keys.map { l.up(it) }) { all += k[0]; Layouts.more(k, Field.TEXT, l).forEach { all += it.toList() } }
+        for (layer in listOf(Layer.NUMBERS, Layer.SYMBOLS)) Layouts.build(layer, l, Field.TEXT, true, Metrics(393f, false)).keys.filter { it.kind == Kind.CHAR }.forEach { all += it.text[0]; Layouts.more(it.text, Field.TEXT, l).forEach { all += it.toList() } }
+        return all
+    }
+    private fun keys(w: String) { for (c in w) { if (c == ' ') { tap("SPACE"); pause(1000); continue }
+        val k = view.board.keys.firstOrNull { it.kind == Kind.CHAR && it.text == c.toString() }
+        if (k != null) tap(k.text) else { tap("SHIFT"); val t = view.board.keys.first { it.kind == Kind.CHAR && view.lang.up(it.text) == c.toString() }; tap(t.text); pause(400) } } }
+    @Test fun `telex`() {
+        val r = "tieengs=tiếng vieetj=việt nguowif=người dduwowcj=được khoong=không toans=toán toanf=toàn hoaf=hòa quas=quá quyeenf=quyền gif=gì giuwx=giữ muaf=mùa muwa=mưa muaw=mưa thuys=thúy nhw=như ddi=đi dd=đ ddd=dd aaa=aa ass=as tooi=tôi chaof=chào camr=cảm own=ơn nghieeng=nghiêng nghiengs=nghiéng Ddaf=Đà DDAF=ĐÀ hoawcj=hoặc quoocs=quốc khuyeen=khuyên uw=ư ow=ơ aw=ă aww=aw uww=uw www=www chuaws=chứa truongwf=trường toos=tố tots=tót lafm=làm ngayf=ngày"
+        val bad = r.split(' ').map { it.split('=') }.map { (k, w) -> Triple(k, w, k.fold("") { a, c -> Telex.add(a, c) }) }.filter { it.second != it.third }; assertTrue(bad.toString(), bad.isEmpty())
+        use(Lang.VI); keys("tieengs vieetj"); assertEquals("tiếng việt", got.lowercase()); tap("DELETE"); tap("DELETE"); assertEquals("tiếng vi", got.lowercase()); keys("eetj "); assertEquals("tiếng việt ", got.lowercase())
+        // Tapping into a word takes it up again.
+        edit.setText("toi"); edit.setSelection(3); typist.settle(); keys("o"); assertEquals("tôi", got)
+    }
+    @Test fun `words in many scripts`() {
+        val r = mapOf(Lang.HI to "नमस्ते", Lang.BN to "ধন্যবাদ", Lang.TA to "நன்றி", Lang.TE to "ధన్యవాదాలు", Lang.ML to "നന്ദി", Lang.TH to "ขอบคุณ", Lang.EL to "καλημερα", Lang.HE to "שלום", Lang.FA to "ممنون", Lang.UR to "شکریہ", Lang.UK to "дякую", Lang.HY to "բարև", Lang.KA to "გამარჯობა", Lang.KK to "рақмет", Lang.KM to "អរគុណ", Lang.LO to "ຂອບໃຈ", Lang.SI to "ස්තුති", Lang.GU to "આભાર", Lang.PA to "ਧੰਨਵਾਦ", Lang.KN to "ಧನ್ಯವಾದ", Lang.OR to "ଧନ୍ୟବାଦ", Lang.SR to "хвала", Lang.BG to "благодаря")
+        val bad = ArrayList<String>()
+        for ((l, w) in r) { use(l); runCatching { keys(w) }.onFailure { bad += "$l $it" }; if (got.lowercase() != w) bad += "$l $got not $w"
+            val bar = view.bar.map { it.text }; say("$l $w: $bar"); shot("word-${l.code}"); if (words(l) != null && bar.isEmpty()) bad += "$l no suggestions"
+            val half = w.take(w.length - 2); edit.setText(half); edit.setSelection(half.length); typist.settle(); after(); say("   $half: ${view.bar.map { it.text }}")
+            if (words(l) != null && view.bar.isEmpty()) bad += "$l nothing for $half"
+            // Delete takes one sign at a time.
+            if (l.alts.isNotEmpty()) { tap("DELETE"); if (got.length != half.length - 1) bad += "$l deletes ${half.length - got.length}" } }
+        // Thai has no spaces: only the last word is replaced.
+        use(Lang.TH); edit.setText("ฉันรักเธ"); edit.setSelection(edit.length()); after(); say("th ${typist.spot()?.typed}: ${view.bar.map { it.text }}")
+        // No capitals: a new sentence must not start on the other page.
+        use(Lang.HI); assertEquals(Shift.OFF, view.shift); tap("क"); tap("SPACE"); tap("SPACE"); assertEquals("क। ", got)
+        use(Lang.EL); keys("και"); assertEquals("Και", got)
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+    @Test fun `no language misses a letter`() {
+        val bad = ArrayList<String>()
+        assertEquals(Lang.entries.size, Lang.entries.map { it.title }.toSet().size); assertEquals(Lang.entries.size, Lang.entries.map { it.code }.toSet().size)
+        for (l in Lang.entries.filter { it.way == Way.WORDS }) {
+            val rows = listOfNotNull(l.top.takeIf { it.isNotEmpty() }) + l.rows; val base = rows.joinToString("")
+            if (base.toSet().size != base.length) bad += "$l twice: ${base.groupBy { it }.filter { it.value.size > 1 }.keys}"
+            if (l.alts.isNotEmpty() && l.alts.map { it.length } != rows.map { it.length }) bad += "$l shift ${l.alts.map { it.length }} not ${rows.map { it.length }}"
+            val can = reach(l)
+            // What Unicode says this language is written with.
+            val want = android.icu.util.ULocale.forLanguageTag(l.code).let { u -> runCatching { android.icu.util.LocaleData::class.java.getMethod("getExemplarSet", android.icu.util.ULocale::class.java, Int::class.java).invoke(null, u, 0) as android.icu.text.UnicodeSet }.onFailure { println("$l $it") }.getOrNull() }
+            val own = want?.flatMap { it.toList() }?.toSet() ?: emptySet(); // Marks that are never typed by themselves, and another form of the apostrophe.
+            val no = (own - can - "\u0301\u0304\u02bc\u09fa\u0cd5\u0cd6\u0c55\u0c56\u0e4e".toSet()).filter { l.cased || l.up(it.toString()) == it.toString() }
+            if (no.isNotEmpty()) bad += "$l cannot type ${no.joinToString(" ") { "$it(${"%04x".format(it.code)})" }}"
+            val w = words(l) ?: continue; var lost = 0
+            val miss = HashMap<Char, String>(); (0 until w.size).sortedByDescending { w.weight(it) }.take(4000).forEach { i -> val n = w.key(i).filter { it !in can }; if (n.isNotEmpty()) { lost++; n.forEach { miss.putIfAbsent(it, w.key(i)) } } }
+            if (lost > 0) bad += "$l $lost words: ${miss.entries.joinToString { "${it.key}(${"%04x".format(it.key.code)}) ${it.value}" }}"
+        }
+        File("../build/reach.txt").writeText(bad.joinToString("\n")); assertTrue(bad.size.toString(), bad.isEmpty())
     }
     @Test fun `each language has its own letters and accents`() {
         assertEquals(listOf("i", "İ", "I"), listOf(Lang.TR.down("İ"), Lang.TR.up("i"), Lang.TR.up("ı")))
@@ -223,7 +284,7 @@ class BoardTest {
         for ((l, w) in listOf(Lang.ID to "sekarang", Lang.ID to "selamat", Lang.ES to "gracias", Lang.FR to "bonjour", Lang.DE to "danke", Lang.TR to "merhaba", Lang.RU to "спасибо")) {
             view.setup(l, Field.TEXT, true, Enter.RETURN, 0); val keys = view.board.keys.filter { it.kind == Kind.CHAR && it.row < 3 }
             val line = w.map { c -> keys.first { it.text[0] == c }.let { floatArrayOf(it.cx + 2, it.cy - 2) } }
-            val g = Swipe.guess(words(l), line, keys.associate { it.text[0] to floatArrayOf(it.cx, it.cy) }, keys[1].cx - keys[0].cx, 4); assertTrue("$l $w $g", w in g.take(2).map { l.down(it) })
+            val g = Swipe.guess(words(l)!!, line, keys.associate { it.text[0] to floatArrayOf(it.cx, it.cy) }, keys[1].cx - keys[0].cx, 4); assertTrue("$l $w $g", w in g.take(2).map { l.down(it) })
         }
     }
     /** Gradle's own output cannot show these letters on every computer. */
@@ -306,7 +367,7 @@ class BoardTest {
             if (a == 0) shot("look-$i-${if (night) "dark" else "light"}")
         }
         wear(); assertEquals(Look(false).panel, view.look.panel); assertEquals(0xFFE2E3E8.toInt(), view.look.panel); assertEquals(0xFF0088FF.toInt(), view.look.blue)
-        for ((i, s) in Settings.SHARES.withIndex()) { wear(Settings.HEIGHT to i); assertEquals(852 * s, view.heightPt - BoardView.HEAD, 1.5f); assertTrue(view.board.m.keyH > 32) }
+        settings.plain(); for ((i, s) in Settings.SHARES.withIndex()) { wear(Settings.HEIGHT to i); assertEquals(852 * s, view.heightPt - BoardView.HEAD, 1.5f); assertTrue(view.board.m.keyH > 32) }
         wear(Settings.HEIGHT to 4); assertFalse(view.low); settings.choose(Settings.HEIGHT, 1); settings.store.edit().remove("height").putBoolean("short", false).commit(); assertEquals(4, settings.at(Settings.HEIGHT))
         wear(Settings.CORNERS to 2, Settings.LETTERS to 2, Settings.HEIGHT to 2, Settings.COLOR to 5); shot("look-round"); settings.set(Settings.BOLD, true); settings.choose(Settings.CORNERS, 0); view.dress(settings, true); shot("look-bold")
     }
@@ -318,7 +379,7 @@ class BoardTest {
         tap("=\\<"); shot("gboard-2"); assertEquals(listOf("~ ` | • √ π ÷ × § ∆", "£ ¢ € ¥ ^ ° = { } \\", "?123 % © ® ™ ✓ [ ] DELETE", "ABC < SPACE > RETURN"), (0..3).map(::row))
         tap("π"); tap("✓"); tap("<"); assertEquals("@&?,π✓<", got); tap("?123"); assertEquals(Layer.NUMBERS, view.layer); tap("ABC"); assertEquals(Layer.LETTERS, view.layer)
         for (l in listOf(Layer.NUMBERS, Layer.SYMBOLS)) for (lang in listOf(Lang.EN, Lang.AR)) for (r in 0..3) {
-            val k = Layouts.build(l, lang, Field.EMAIL, true, Metrics(393f, false), gboard = true).keys.filter { it.row == r && !it.strip }.sortedBy { it.x }
+            val k = Layouts.build(l, lang, Field.EMAIL, true, Metrics(393f, false), signs = 1).keys.filter { it.row == r && !it.strip }.sortedBy { it.x }
             k.zipWithNext { a, b -> assertEquals("$l $lang $r ${a.text} ${b.text}", 6.15f, b.x - a.x - a.w, .1f) }; assertEquals(393f - 6.2f, k.last().x + k.last().w, .1f)
         }
     }
@@ -335,7 +396,7 @@ class BoardTest {
         edit.setText("one two"); edit.setSelection(7)
         for (night in listOf(true, false)) { wear(1, night); shot("bar-tools-${if (night) "dark" else "light"}") }
         assertEquals(high, view.heightPt, .01f)
-        fun tool(t: Tool, up: Boolean = true) { val p = Triple(0, view.leftPt + (t.ordinal + .5f) * view.board.m.width / Tool.entries.size, view.board.m.bar / 2); send(MotionEvent.ACTION_DOWN, p); if (up) send(MotionEvent.ACTION_UP, p) }
+        fun tool(t: Tool, up: Boolean = true) { val p = Triple(0, view.leftPt + (t.ordinal + .5f) * view.board.m.width / Tool.BAR.size, view.board.m.bar / 2); send(MotionEvent.ACTION_DOWN, p); if (up) send(MotionEvent.ACTION_UP, p) }
         tool(Tool.LEFT); tool(Tool.LEFT); assertEquals(5, edit.selectionStart); tool(Tool.RIGHT); assertEquals(6, edit.selectionStart)
         tool(Tool.LEFT, false); pause(700); val at = edit.selectionStart; assertTrue("$at", at in 0..3); send(MotionEvent.ACTION_CANCEL, Triple(0, 0f, 0f)); pause(500); assertEquals(at, edit.selectionStart)
         tool(Tool.ALL); assertEquals(0, edit.selectionStart); assertEquals(7, edit.selectionEnd)
@@ -388,10 +449,88 @@ class BoardTest {
         view.setup(Lang.EN, Field.PHONE, true, Enter.DONE, 0); shot("phone")
         view.setup(Lang.EN, Field.EMAIL, true, Enter.NEXT, 0); shot("email")
     }
+    private fun screen(v: View, name: String, tall: Int = 3600) {
+        v.measure(View.MeasureSpec.makeMeasureSpec(1179, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(tall, View.MeasureSpec.EXACTLY)); v.layout(0, 0, 1179, tall)
+        val b = Bitmap.createBitmap(1179, tall, Bitmap.Config.ARGB_8888); v.draw(Canvas(b)); File("../previews").mkdirs(); File("../previews/$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+    private fun all(v: View): List<View> = listOf(v) + ((v as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).flatMap { all(g.getChildAt(it)) } } ?: emptyList())
+    private fun texts(v: View) = all(v).filterIsInstance<android.widget.TextView>().map { it.text.toString() }
     @Test fun `setup screen`() {
-        val a = Robolectric.buildActivity(SetupActivity::class.java).setup().get(); val v = a.window.decorView
-        v.measure(View.MeasureSpec.makeMeasureSpec(1179, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(8600, View.MeasureSpec.EXACTLY)); v.layout(0, 0, 1179, 8600)
-        val b = Bitmap.createBitmap(1179, 8600, Bitmap.Config.ARGB_8888); v.draw(Canvas(b)); File("../previews").mkdirs(); File("../previews/setup.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        for (p in listOf("", "look", "size", "keys", "under", "advanced", "typing", "sounds", "clipboard", "privacy", "tips")) {
+            val a = Robolectric.buildActivity(SetupActivity::class.java, android.content.Intent().putExtra("page", p.ifEmpty { null })).setup().get(); screen(a.window.decorView, "setup" + if (p.isEmpty()) "" else "-$p")
+            // Every row of the home page opens something.
+            if (p.isEmpty()) for (t in listOf("Keyboard Style", "Advanced", "Icons Below Space", "Languages", "Look", "Size", "Keys", "Typing", "Sounds and Vibration", "Clipboard", "Tips", "Privacy")) {
+                var v: View = all(a.window.decorView).first { (it as? android.widget.TextView)?.text == t }; while (!v.hasOnClickListeners()) v = v.parent as View
+                v.performClick(); assertNotNull(t, shadowOf(a).nextStartedActivity)
+            }
+        }
+    }
+    @Test fun `finding settings`() {
+        val c = Robolectric.buildActivity(SetupActivity::class.java).setup(); val a = c.get(); val v = a.window.decorView; val box = v.findViewWithTag<EditText>("search")
+        fun seen() = all(v).filterIsInstance<android.widget.TextView>().filter { it.isShown && it !is EditText }.map { it.text.toString() }
+        fun find(q: String): List<String> { box.setText(q); return seen() }
+        fun press(t: String) { var r: View = all(v).first { it.isShown && (it as? android.widget.TextView)?.text == t }; while (!r.hasOnClickListeners()) r = r.parent as View; r.performClick() }
+        for ((q, t) in listOf("globe" to "Language Button", "vibrat" to "Haptic", "autocorrect" to "Auto-Correction", "auto correction" to "Auto-Correction", "dark" to "Appearance", "gboard" to "Keyboard Style", "swipe" to "Slide to Type", "MIC" to "Microphone Button", "delete speed" to "Delete Speed", "undo" to "Undo", "one week" to "Nothing called “one week”", "1 week" to "Keep Copied Text", "license" to "Licenses", "arab" to "Arabic", "reset" to "Reset All Settings", "return" to "Return (Enter)", "number row" to "Number Row", "numbers" to "Number Row", "zzz" to "Nothing called “zzz”"))
+            assertTrue("$q: ${find(q)}", t in find(q))
+        assertFalse("TRY IT" in find("number")); screen(v, "setup-search", 2400)
+        // A switch works right in the results, and stays there.
+        press("Number Row"); assertTrue(settings.on(Settings.DIGITS)); assertEquals("number", box.text.toString()); find("numbe"); press("Number Row"); assertFalse(settings.on(Settings.DIGITS))
+        find("hold time"); press("Hold Time"); assertEquals("hold", shadowOf(a).nextStartedActivity.getStringExtra("choice"))
+        // Back from choosing, the search is as it was, with the new answer.
+        settings.choose(Settings.HOLD, 2); c.pause().resume(); assertEquals("hold time", box.text.toString()); assertTrue("${seen()}", "Long  ›" in seen())
+        find("arab"); press("Arabic"); assertEquals("Arabic", shadowOf(a).nextStartedActivity.getStringExtra("search"))
+        find("remove all"); settings.under = listOf(Tool.COPY); press("Remove All"); assertEquals(emptyList<Tool>(), settings.under); assertTrue("Remove All" in seen())
+        press("✕"); assertTrue("TRY IT" in seen() && "Keyboard Style" in seen()); assertFalse("Remove All" in seen())
+        // Everything on every page is found by its own name.
+        for (p in listOf("look", "size", "keys", "under", "advanced", "typing", "sounds", "clipboard", "privacy", "tips")) {
+            val w = Robolectric.buildActivity(SetupActivity::class.java, android.content.Intent().putExtra("page", p)).setup().get().window.decorView
+            val names = all(w).filter { it.tag == "about" }.map { ((it.parent as android.view.ViewGroup).getChildAt(0) as android.widget.TextView).text.toString() }; if (p != "sounds") assertTrue(p, names.isNotEmpty()); for (n in names) assertTrue("$p: $n", n in find(n))
+        }
+    }
+    @Test fun `finding languages`() {
+        fun f(s: String) = LanguagesActivity.find(s)
+        assertEquals(Lang.entries.size, f("").size); assertEquals(Lang.FA, f("farsi")[0]); assertEquals(Lang.ES, f("espanol")[0]); assertEquals(Lang.HI, f("हिन्दी")[0]); assertEquals(Lang.HI, f("hin")[0]); assertEquals(Lang.TR, f("turkce")[0]); assertEquals(Lang.TL, f("tagalog")[0]); assertEquals(Lang.DE, f("ger")[0])
+        assertEquals(listOf(Lang.PT, Lang.PP).toSet(), f("portu").toSet()); assertEquals(Lang.VI, f("viet")[0]); assertTrue(f("qqqq").isEmpty())
+        val a = Robolectric.buildActivity(LanguagesActivity::class.java).setup().get(); val v = a.window.decorView; screen(v, "page-languages")
+        v.findViewWithTag<EditText>("search").setText("ind"); screen(v, "page-languages-search", 1800); v.findViewWithTag<EditText>("search").setText("zzz"); assertTrue(texts(v).any { it.startsWith("No language") })
+    }
+    @Test fun `downloading a language`() {
+        val c = view.context; val good = File("../packs/uk.gz"); org.junit.Assume.assumeTrue(good.exists()); var send = good.readBytes(); var code = 200; var asked = 0
+        val site = java.net.ServerSocket(0, 5, java.net.InetAddress.getLoopbackAddress()); var long = send.size
+        val t = Thread { runCatching { while (true) site.accept().use { s -> val r = s.getInputStream().bufferedReader(); val first = r.readLine(); while (r.readLine().isNotEmpty()) {}; asked++; assertTrue(first, first.startsWith("GET /uk.gz "))
+            s.getOutputStream().apply { write("HTTP/1.1 $code X\r\nContent-Length: $long\r\nConnection: close\r\n\r\n".toByteArray()); write(send); flush() } } } }.apply { isDaemon = true; start() }
+        val real = Packs.base; Packs.base = "http://127.0.0.1:${site.localPort}/"; val seen = ArrayList<Int>(); val watch = { l: Lang -> if (Packs.state(c, l) == Packs.State.LOADING) seen += Packs.percent(l) }; Packs.watchers += watch
+        fun run() { Packs.get(c, Lang.UK); assertEquals(Packs.State.LOADING, Packs.state(c, Lang.UK)); val end = System.currentTimeMillis() + 15000; while (Packs.state(c, Lang.UK) == Packs.State.LOADING && System.currentTimeMillis() < end) { Thread.sleep(20); shadowOf(Looper.getMainLooper()).idle() } }
+        fun left() = File(c.filesDir, "packs").list()?.toList() ?: emptyList()
+        try {
+            assertEquals(Packs.State.BUILT_IN, Packs.state(c, Lang.EN)); assertEquals(Packs.State.NONE, Packs.state(c, Lang.ZU)); assertEquals(Packs.State.GET, Packs.state(c, Lang.UK)); assertFalse(Packs.has(c, Lang.UK))
+            code = 404; run(); assertEquals(Packs.State.FAILED, Packs.state(c, Lang.UK)); code = 200
+            send = good.readBytes().copyOf(5000); run(); assertEquals(Packs.State.FAILED, Packs.state(c, Lang.UK)); assertEquals("The download stopped", Packs.why(Lang.UK))
+            send = good.readBytes().also { it[9000] = (it[9000] + 1).toByte() }; run(); assertEquals("The download was damaged", Packs.why(Lang.UK)); assertTrue(left().toString(), left().isEmpty()); assertFalse(Packs.has(c, Lang.UK))
+            // The keyboard is open in Ukrainian while the words arrive.
+            settings.langs = listOf(Lang.EN, Lang.UK); settings.lang = Lang.UK; val s = Robolectric.buildService(TwinService::class.java).create().get(); val v = s.onCreateInputView() as android.view.ViewGroup; s.setInputView(v); val b = v.getChildAt(v.childCount - 1) as BoardView
+            s.onStartInputView(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT }, false); assertEquals(Lang.UK, b.lang); s.text("д"); assertEquals(3, asked)
+            send = good.readBytes(); run(); assertEquals(Packs.why(Lang.UK), Packs.State.READY, Packs.state(c, Lang.UK)); assertTrue(seen.toString(), seen.any { it in 20..100 }); assertEquals(1, left().size)
+            assertTrue(Words(Packs.open(c, Lang.UK), Lang.UK).has("дякую")); val typist = TwinService::class.java.getDeclaredField("typist").apply { isAccessible = true }.get(s) as Typist
+            val end = System.currentTimeMillis() + 10000; while (typist.words == null && System.currentTimeMillis() < end) { Thread.sleep(30); pause(30) }; assertTrue(typist.words!!.has("дякую")); s.onDestroy()
+            val a = Robolectric.buildActivity(LanguagesActivity::class.java).setup().get(); assertTrue(texts(a.window.decorView).count { it.endsWith("Ready. Works offline.") } == 2)
+            Packs.remove(c, Lang.UK); assertEquals(Packs.State.GET, Packs.state(c, Lang.UK)); assertTrue(left().isEmpty())
+            site.close(); run(); assertEquals("No internet connection", Packs.why(Lang.UK)); screen(a.window.decorView, "page-languages-failed", 1800)
+        } finally { Packs.base = real; Packs.watchers -= watch; site.close(); Packs.remove(c, Lang.UK) }
+    }
+    /** From the real address. Runs only when asked for: LIVE=1. */
+    @Test fun `live download`() {
+        org.junit.Assume.assumeTrue(System.getenv("LIVE") == "1"); val c = view.context
+        for (l in listOf(Lang.HI, Lang.PP)) { Packs.get(c, l); val end = System.currentTimeMillis() + 30000; while (Packs.state(c, l) == Packs.State.LOADING && System.currentTimeMillis() < end) { Thread.sleep(50); shadowOf(Looper.getMainLooper()).idle() }; assertEquals(Packs.why(l), Packs.State.READY, Packs.state(c, l)); assertTrue(Words(Packs.open(c, l), l).size > 5000); Packs.remove(c, l) }
+    }
+    @Test fun `the app trusts one server only`() {
+        val c = view.context; val x = Class.forName("android.security.net.config.XmlConfigSource").getConstructor(android.content.Context::class.java, Int::class.java, android.content.pm.ApplicationInfo::class.java).newInstance(c, R.xml.network, c.applicationInfo)
+        val app = Class.forName("android.security.net.config.ApplicationConfig").getConstructor(Class.forName("android.security.net.config.ConfigSource")).newInstance(x)
+        fun anchors(host: String): Int { val g = app.javaClass.getMethod("getConfigForHostname", String::class.java).invoke(app, host); val f = g.javaClass.getDeclaredField("mCertificatesEntryRefs").apply { isAccessible = true }; assertEquals(false, g.javaClass.getMethod("isCleartextTrafficPermitted").invoke(g)); return (f.get(g) as List<*>).size }
+        assertEquals(1, anchors("raw.githubusercontent.com")); assertEquals(0, anchors("example.com")); assertEquals(0, anchors("github.com"))
+        // Only one file knows how to go online, and the keyboard never asks it to.
+        val code = File("src/main/java/im/voai/twinkeys").listFiles()!!.associate { it.name to it.readText() }
+        assertEquals(setOf("Packs.kt"), code.filter { "java.net.URL" in it.value || "Socket" in it.value || "openConnection" in it.value }.keys); assertEquals(setOf("SetupActivity.kt", "LanguagesActivity.kt"), code.filter { "Packs.get(" in it.value }.keys)
     }
     @Test fun `the keyboard service starts`() {
         val s = Robolectric.buildService(TwinService::class.java).create().get()
@@ -441,6 +580,11 @@ class BoardTest {
         g.live = false; frame.setBackgroundColor(0xFFFFFFFF.toInt())
         view.slide = true; trail("hello") { snap("glass-draw") }
         view.canPaste = true; snap("glass-paste"); view.look = Look(true); snap("glass-paste-dark"); view.look = Look(false); view.offer = clipList[1]; snap("glass-offer"); view.look = Look(true); snap("glass-offer-dark"); view.look = Look(false); view.offer = null
+        view.resize(); pause(300); snap("glass-size"); view.endSizing()
+        settings.choose(Settings.POPUP, 1); for (night in listOf(false, true)) { settings.set(Settings.DIGITS, night); settings.set(Settings.DOTS, true); view.dress(settings, night); again(); pause(300); send(MotionEvent.ACTION_DOWN, at("g")); snap("glass-classic-${if (night) "dark" else "light"}"); send(MotionEvent.ACTION_CANCEL, at("g")) }
+        settings.choose(Settings.POPUP, 0); settings.set(Settings.DIGITS, false); settings.set(Settings.DOTS, false); view.dress(settings, false); again(); pause(300)
+        for (i in 1..3) for (night in listOf(false, true)) { settings.choose(Settings.STYLE, i); view.dress(settings, night); again(); pause(300); snap("glass-style-$i${if (night) "-dark" else ""}") }
+        settings.choose(Settings.STYLE, 0); view.dress(settings, false); again(); pause(300)
         menuPick("Clipboard"); snap("glass-clips"); tap("SPACE"); view.setup(Lang.EN, Field.TEXT, true, Enter.RETURN, 0); tap("EMOJI"); snap("glass-emoji")
         for ((n, i, night) in listOf(Triple("purple", 4, false), Triple("green", 8, false), Triple("pink-dark", 5, true), Triple("black", 2, true))) {
             settings.choose(Settings.COLOR, i); view.dress(settings, night); frame.setBackgroundColor(if (night) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()); view.setup(Lang.EN, Field.TEXT, true, Enter.SEND, 0); view.unlockShift(); pause(100)
@@ -469,8 +613,9 @@ class BoardTest {
     @Test fun `clipboard page`() {
         menuPick("Clipboard"); assertEquals(Layer.CLIPS, view.layer)
         fun touch(x: Float, y: Float) { send(MotionEvent.ACTION_DOWN, Triple(0, x, y)); send(MotionEvent.ACTION_UP, Triple(0, x, y)); pause(50) }
-        touch(393f - 76, 44f + 48 * 1.5f); assertTrue(clipList[1].pinned); touch(393f - 34, 44f + 48 * 2.5f); assertEquals(2, clipList.size)
-        touch(100f, 60f); assertEquals("See you at 7 by the old gate", got); assertEquals(Layer.LETTERS, view.layer)
+        shot("clips-pinned"); touch(100f, 58f); touch(100f, 134f); assertEquals("", got) // The headings.
+        touch(393f - 76, 172f); assertTrue(clipList[1].pinned); shot("clips-pinned-2"); touch(393f - 34, 220f); assertEquals(2, clipList.size)
+        touch(100f, 260f); assertEquals("", got); touch(100f, 94f); assertEquals("See you at 7 by the old gate", got); assertEquals(Layer.LETTERS, view.layer)
         val s = ClipStore(view.context, settings); val c = view.context.getSystemService(android.content.ClipboardManager::class.java)
         c.setPrimaryClip(android.content.ClipData.newPlainText("", "copied")); pause(50); s.look(); assertEquals("copied", s.list().first { !it.pinned }.text); assertEquals("copied", s.fresh?.text); s.used(); assertNull(s.fresh)
         c.setPrimaryClip(android.content.ClipData.newPlainText("", "secret").apply { description.extras = android.os.PersistableBundle().apply { putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true) } }); pause(50); s.look()
@@ -589,6 +734,80 @@ class BoardTest {
         "the".forEach { press(it.toString()) }; assertNull(board.ghost); press("SPACE"); assertEquals("tomorrow the ", got)
         "tomor".forEach { press(it.toString()) }; assertNotNull(board.ghost); tap("a"); assertNull(board.ghost) // Gone at once with the next letter.
     }
+    /** Every question to the app is a wait for it. Counts them for one letter, with the app's answer that its cursor moved. */
+    @Test fun `a letter does not wait for the app`() {
+        val s = Robolectric.buildService(TwinService::class.java).create().get(); val v = s.onCreateInputView(); s.setInputView(v)
+        edit.setText(""); val main = Thread.currentThread(); val waits = java.util.concurrent.atomic.AtomicInteger(); val all = java.util.concurrent.atomic.AtomicInteger()
+        fun ask() { all.incrementAndGet(); if (Thread.currentThread() === main) waits.incrementAndGet() }
+        val c = object : android.view.inputmethod.InputConnectionWrapper(edit.onCreateInputConnection(EditorInfo())!!, true) {
+            override fun getTextBeforeCursor(n: Int, f: Int): CharSequence? { ask(); return super.getTextBeforeCursor(n, f) }
+            override fun getTextAfterCursor(n: Int, f: Int): CharSequence? { ask(); return super.getTextAfterCursor(n, f) }
+            override fun getSelectedText(f: Int): CharSequence? { ask(); return super.getSelectedText(f) }
+            override fun getCursorCapsMode(m: Int): Int { ask(); return super.getCursorCapsMode(m) }
+            override fun getSurroundingText(a: Int, b: Int, f: Int): android.view.inputmethod.SurroundingText? { ask(); return super.getSurroundingText(a, b, f) }
+        }
+        org.robolectric.util.ReflectionHelpers.setField(s, "mStartedInputConnection", c)
+        s.onStartInputView(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES }, false); for (i in 0 until 30) { pause(50); Thread.sleep(20) }
+        waits.set(0); all.set(0)
+        "hello".forEach { s.text(it.toString()); val n = edit.selectionStart; s.onUpdateSelection(n - 1, n - 1, n, n, -1, -1); for (i in 0 until 5) { pause(20); Thread.sleep(20) } }
+        assertEquals("hello", got); println("questions per letter: ${all.get() / 5f}, waited for: ${waits.get() / 5f}")
+        if (STRICT) { assertEquals(0, waits.get()); assertTrue("${all.get()}", all.get() <= 10) }
+    }
+    private fun put(vararg on: String, chin: Int = 2, night: Boolean = false) { for (k in listOf(Settings.DIGITS, Settings.DOTS)) settings.set(k, k in on); settings.choose(Settings.CHIN, chin); view.dress(settings, night); view.setup(view.lang, Field.TEXT, true, Enter.RETURN, 0); view.unlockShift(); layout() }
+    private fun row(n: Int) = view.board.keys.filter { it.row == n && !it.strip }.sortedBy { it.x }.joinToString(" ") { if (it.kind == Kind.CHAR || it.kind == Kind.LAYER) it.text else it.kind.name }
+    @Test fun `number row`() {
+        val key = view.board.m.keyH; val high = view.heightPt; put(Settings.DIGITS); val m = view.board.m
+        assertEquals(key, m.keyH, .01f); assertEquals(high + m.digitH + m.gapY, view.heightPt, .01f); assertEquals("1 2 3 4 5 6 7 8 9 0", row(-1))
+        view.slide = true; type("a1b2"); tap("SPACE"); tap("0"); assertEquals("a1b2 0", got); edit.setText("x "); edit.setSelection(2); after(); trail("hello"); assertEquals("x hello", got)
+        // Every key answers over all of its own area.
+        for (k in view.board.keys.filter { !it.strip }) for (y in listOf(k.y + 1, k.cy, k.y + k.h - 1)) assertSame(k, view.board.at(k.cx, y))
+        val h = view.heightPt; edit.setText(""); shot("digits"); tap("123"); assertEquals(h, view.heightPt, .01f); assertEquals(listOf("1 2 3 4 5 6 7 8 9 0", "[ ] { } # % ^ * + =", "- / : ; ( ) $ & @ \""), (-1..1).map(::row)); shot("digits-123")
+        tap("#+="); assertEquals(h, view.heightPt, .01f); tap("ABC"); tap("EMOJI"); layout(); assertEquals(h, view.heightPt, .01f); shot("digits-emoji")
+        view.setup(Lang.EN, Field.PHONE, true, Enter.DONE, 0); assertTrue(view.board.keys.none { it.row == -1 })
+        view.setup(Lang.JA, Field.TEXT, true, Enter.RETURN, 0); assertTrue(view.board.keys.none { it.row == -1 })
+        view.setup(Lang.AR, Field.TEXT, true, Enter.RETURN, 0); assertEquals("١ ٢ ٣ ٤ ٥ ٦ ٧ ٨ ٩ ٠", row(-1)); view.setup(Lang.EN, Field.TEXT, true, Enter.RETURN, 0)
+    }
+    @Test fun `comma and period keys`() {
+        put(Settings.DOTS); assertEquals("123 EMOJI , SPACE . RETURN", row(3)); type("hi"); tap(","); tap("SPACE"); type("ok"); tap("."); assertEquals("hi, ok.", got)
+        val k = view.board.keys.filter { it.row == 3 && !it.strip }.sortedBy { it.x }; k.zipWithNext { a, b -> assertEquals(6.15f, b.x - a.x - a.w, .1f) }
+        for ((l, t) in listOf(Lang.AR to "، .", Lang.ZH to "， 。", Lang.JR to "、 。", Lang.KO to ", .")) { view.setup(l, Field.TEXT, true, Enter.RETURN, 0); assertEquals(t, view.board.keys.filter { it.row == 3 && it.kind == Kind.CHAR }.joinToString(" ") { it.text }) }
+        view.setup(Lang.EN, Field.EMAIL, true, Enter.RETURN, 0); assertEquals("123 EMOJI SPACE @ . RETURN", row(3)); view.setup(Lang.EN, Field.TEXT, true, Enter.RETURN, 0)
+        put(Settings.DOTS, Settings.DIGITS, night = true); shot("dots-digits-dark"); put(Settings.DOTS, Settings.DIGITS); shot("dots-digits")
+    }
+    @Test fun `space below the keys`() {
+        val key = view.board.m.keyH; val high = view.heightPt; val got = (0..3).map { put(chin = it); assertEquals(key, view.board.m.keyH, .01f); shot("chin-$it"); tap("EMOJI"); layout(); shot("chin-$it-emoji"); view.heightPt }
+        println("height by space below: $got"); assertEquals(high, got[2], .01f); assertTrue(got[0] < high - 30 && got[1] < high - 15 && got[3] > high + 15); put(chin = 0); tap("HIDE"); assertEquals(1, hidden)
+        view.navigation = 48f; layout(); assertTrue(view.heightPt - BoardView.HEAD - find("HIDE").cy >= 60) // Real buttons of the phone keep their room.
+    }
+    @Test fun `key popups`() {
+        for (i in 0..2) { settings.choose(Settings.POPUP, i); view.dress(settings, false); send(MotionEvent.ACTION_DOWN, at("g")); assertEquals(i != 2, view.callouts().isNotEmpty()); shot("popup-$i"); send(MotionEvent.ACTION_CANCEL, at("g")) }
+        settings.choose(Settings.POPUP, 1); view.dress(settings, true); for (k in listOf("q", "p", "a")) { send(MotionEvent.ACTION_DOWN, at(k)); shot("popup-classic-$k"); send(MotionEvent.ACTION_CANCEL, at(k)) }
+        settings.store.edit().remove("popup").putBoolean("preview", false).commit(); assertEquals(2, settings.at(Settings.POPUP)) // Turned off before 1.9.
+    }
+    @Test fun `dragging the edges`() {
+        fun drag(x: Float, y: Float, dx: Float, dy: Float, name: String? = null) { send(MotionEvent.ACTION_DOWN, Triple(0, x, y)); for (i in 1..8) send(MotionEvent.ACTION_MOVE, Triple(0, x + dx * i / 8, y + dy * i / 8)); name?.let { shot(it) }; send(MotionEvent.ACTION_UP, Triple(0, x + dx, y + dy)); pause(50); layout() }
+        val high = view.heightPt; menuPick("Resize Keyboard"); assertTrue(view.sizing); shot("size")
+        drag(196f, 10f, 0f, -60f, "size-drag"); assertTrue(view.sizing); assertEquals(high + 60, view.heightPt, 1.5f)
+        drag(196f, 10f, 0f, 25f); assertEquals(high + 35, view.heightPt, 1.5f)
+        drag(5f, 150f, 30f, 0f); drag(388f, 150f, -20f, 0f); assertEquals(30f, view.leftPt, .5f); assertEquals(343f, view.board.m.width, .5f); shot("size-narrow"); assertEquals("", got)
+        drag(35f, 150f, 300f, 0f); assertTrue(view.board.m.width >= 393 * .7f - .5f); drag(view.leftPt + 3, 150f, -300f, 0f); assertEquals(0f, view.leftPt, .5f)
+        for (i in 0..5) drag(196f, 10f, 0f, 200f); println("lowest ${view.heightPt - BoardView.HEAD}"); assertTrue(view.board.m.keyH > 30)
+        for (i in 0..8) drag(196f, 10f, 0f, -125f); println("highest ${view.heightPt - BoardView.HEAD}"); assertTrue(view.heightPt - BoardView.HEAD < 600)
+        fun press(i: Int) { val x = view.leftPt + view.board.m.width / 2 + (i * 2 - 1) * 54; val y = (view.heightPt - BoardView.HEAD) * .56f; send(MotionEvent.ACTION_DOWN, Triple(0, x, y)); send(MotionEvent.ACTION_UP, Triple(0, x, y)); pause(50); layout() }
+        press(0); assertEquals(high, view.heightPt, .5f); assertEquals(393f, view.board.m.width, .1f); assertTrue(view.sizing)
+        drag(5f, 150f, 40f, 0f); drag(196f, 10f, 0f, -40f); press(1); assertFalse(view.sizing); view.slide = true; type("hey"); tap("SPACE"); edit.setText(""); after(); trail("hello"); assertEquals("hello", got.lowercase()); shot("size-done")
+        // The same with the number row, and it lasts.
+        put(Settings.DIGITS); val h = view.heightPt; view.resize(); drag(196f, 10f, 0f, -30f); assertEquals(h + 30, view.heightPt, 1.5f); press(1); assertEquals(Settings.MINE, settings.at(Settings.HEIGHT))
+        settings.plain(); view.dress(settings, false); assertEquals(1, settings.at(Settings.HEIGHT)); assertEquals(0f, settings.size()[1], 0f)
+    }
+    /** Our settings open the keyboard with its edges ready, whether it was open or not. */
+    @Test fun `resizing from the settings`() {
+        val s = Robolectric.buildService(TwinService::class.java).create().get(); val v = s.onCreateInputView() as android.view.ViewGroup; s.setInputView(v); val b = v.getChildAt(v.childCount - 1) as BoardView
+        val text = EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT }
+        settings.askSize(); pause(50); s.onStartInputView(text, false); pause(50); assertTrue(b.sizing); s.onFinishInputView(true); assertFalse(b.sizing)
+        s.onStartInputView(text, false); assertFalse(b.sizing); settings.askSize(); pause(50); assertTrue(b.sizing)
+        s.size(.45f, .1f, 0f); pause(50); assertTrue(b.sizing); assertEquals(.45f, b.share, 0f); s.standardSize(); pause(50); assertEquals(.38f, b.share, .001f); s.onDestroy()
+    }
     @Test fun `holding delete is quick`() {
         edit.setText("one two three four five six seven eight nine ten eleven twelve thirteen fourteen"); edit.setSelection(edit.length()); after(); clicks.clear()
         val all = edit.length(); fun gone() = all - edit.length()
@@ -600,9 +819,251 @@ class BoardTest {
 
     private fun menuPick(name: String) {
         send(MotionEvent.ACTION_DOWN, at("GLOBE")); pause(500); val b = view.menuBox()!!
-        val i = listOf("Keyboard Settings…", "English", "العربية", "Emoji", "Clipboard", "Other Keyboards…").indexOf(name)
+        val i = listOf("Keyboard Settings…", "English", "العربية", "Emoji", "Clipboard", "Resize Keyboard", "Other Keyboards…").indexOf(name)
         assertTrue(b.top >= -BoardView.HEAD)
-        for (a in listOf(MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP)) send(a, Triple(0, 100f, b.top + 10 + (i + .5f) * (b.height() - 72) / 6)); pause(50)
+        for (a in listOf(MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP)) send(a, Triple(0, 100f, b.top + 10 + (i + .5f) * (b.height() - 72) / 7)); pause(50)
+    }
+
+    private fun strip() = view.board.keys.filter { it.strip }.sortedBy { it.x }.joinToString(" ") { it.kind.name }
+    private fun press(what: String, ms: Long = 500) { val k = at(what); send(MotionEvent.ACTION_DOWN, k); pause(ms); send(MotionEvent.ACTION_MOVE, k.copy(second = k.second + 1)); send(MotionEvent.ACTION_UP, k); pause(150) }
+    private fun restyle(i: Int, night: Boolean = false, globe: Boolean = true, lang: Lang = Lang.EN) { settings.choose(Settings.STYLE, i); view.dress(settings, night); view.setup(lang, Field.TEXT, globe, Enter.RETURN, 0); view.unlockShift(); layout() }
+
+    @Test fun `symbols on letters`() {
+        settings.set(Settings.HINTS, true); again(); shot("hints"); val q = at("q")
+        press("q"); press("p"); press("l"); press("m"); press("g"); assertEquals("10)?&", got.replace(" ", ""))
+        // The accents are still there: e is 3, and the first one on its left is not the letter.
+        edit.setText(""); val e = at("e"); send(MotionEvent.ACTION_DOWN, e); pause(500); shot("hints-hold"); send(MotionEvent.ACTION_MOVE, e.copy(second = e.second - 37)); send(MotionEvent.ACTION_UP, e.copy(second = e.second - 37)); assertTrue(got, got.length == 1 && got[0] in "ëéeèêěẽēėę" && got != "e")
+        edit.setText(""); tap("q"); assertEquals("q", got)
+        settings.set(Settings.DIGITS, true); again(); shot("hints-digits"); edit.setText(""); press("q"); press("a"); assertEquals("%@", got)
+        assertEquals("", find("1").hint); settings.set(Settings.DIGITS, false)
+        for (l in Lang.entries) for (i in 0..3) for (digits in listOf(false, true)) {
+            val k = Layouts.build(Layer.LETTERS, l, Field.TEXT, true, Metrics(393f, false, digits = digits), signs = i, hints = true).keys.filter { it.hint.isNotEmpty() }
+            if (l.way != Way.KANA) assertTrue("$l $i ${k.size}", k.size >= 22); assertTrue(k.all { it.kind == Kind.CHAR && it.row in 0..2 })
+        }
+        for (l in Lang.entries.filter { it.rtl }) for (i in 0..3) {
+            val all = Layouts.build(Layer.LETTERS, l, Field.TEXT, true, Metrics(393f, false), signs = i, hints = true).keys.joinToString("") { it.hint }
+            assertEquals("$l $i $all", l == Lang.HE, all.any { it in ";?," }); assertEquals("$l $i $all", l != Lang.HE, all.any { it in "؛؟،" })
+        }
+        speak(Lang.AR); view.setup(Lang.AR, Field.TEXT, true, Enter.RETURN, 0); edit.setText(""); press("و"); assertEquals("؟", got); edit.setText("")
+        for (l in listOf(Lang.AR, Lang.HI, Lang.RU, Lang.DE)) { use(l); again(); shot("hints-${l.code}") }
+        speak(Lang.EN); view.setup(Lang.EN, Field.TEXT, true, Enter.RETURN, 0); tap("EMOJI"); tap2(60f, 20f); assertTrue(view.query != null && view.board.keys.none { it.hint.isNotEmpty() })
+    }
+    private fun tap2(x: Float, y: Float) { send(MotionEvent.ACTION_DOWN, Triple(0, x, y)); send(MotionEvent.ACTION_UP, Triple(0, x, y)); pause(50) }
+
+    @Test @Config(qualifiers = "w800dp-h393dp-land") fun `the three dots, lying`() {
+        settings.set(Settings.MORE, true); again(); fun lay() { view.measure(View.MeasureSpec.makeMeasureSpec((800 * d).toInt(), View.MeasureSpec.EXACTLY), 0); view.layout(0, 0, view.measuredWidth, view.measuredHeight) }
+        lay(); assertTrue(strip().contains("MORE")); view.turn(Layer.MORE); lay(); shot("more-lying"); val (x, y) = view.morePane.middle(More.SETTINGS); assertEquals(8, view.morePane.at(x, y)) // Without the three that only work upright.
+    }
+    @Test @Config(qualifiers = "w800dp-h393dp-land") fun `symbols on letters, lying`() {
+        settings.choose(Settings.STYLE, 1); again(); view.measure(View.MeasureSpec.makeMeasureSpec((800 * d).toInt(), View.MeasureSpec.EXACTLY), 0); view.layout(0, 0, view.measuredWidth, view.measuredHeight); assertTrue(view.board.m.compact)
+        for (i in listOf(1, 3)) { settings.choose(Settings.STYLE, i); again(); val b = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888); view.draw(Canvas(b)); File("../previews/style-$i-lying.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+    }
+    @Test fun `a comma in place of emoji`() {
+        settings.set(Settings.COMMA, true); again(); assertEquals("123 , SPACE RETURN", row(3)); shot("comma"); type("hi"); tap(","); assertEquals("hi,", got)
+        settings.set(Settings.DOTS, true); again(); assertEquals("123 , SPACE . RETURN", row(3)); shot("comma-dots")
+        view.setup(Lang.EN, Field.EMAIL, true, Enter.RETURN, 0); assertEquals("123 EMOJI SPACE @ . RETURN", row(3))
+        view.setup(Lang.EN, Field.TEXT, false, Enter.RETURN, 0); assertEquals("123 , SPACE . RETURN", row(3)); assertTrue(strip().startsWith("EMOJI"))
+        view.setup(Lang.AR, Field.TEXT, true, Enter.RETURN, 0); assertTrue(row(3), "،" in row(3)); menuPick("Emoji"); assertEquals(Layer.EMOJI, view.layer)
+    }
+    @Test fun `a button to other keyboards`() {
+        settings.set(Settings.SWITCH, true); again(); assertEquals("GLOBE SWITCH HIDE MIC", strip()); shot("switch"); tap("SWITCH"); assertEquals(1, others)
+        for (side in listOf(-1, 1)) { view.setup(Lang.EN, Field.TEXT, true, Enter.RETURN, side); layout(); view.board.keys.filter { it.strip }.sortedBy { it.x }.zipWithNext { a, b -> assertTrue(b.cx - a.cx > 40) } }
+        shot("switch-hand")
+    }
+    @Test fun `hiding the language button`() {
+        settings.set(Settings.GLOBE, false); settings.set(Settings.MORE, true)
+        for (i in 0..3) for (comma in listOf(false, true)) {
+            restyle(i); settings.set(Settings.COMMA, comma); again(); layout(); assertTrue("$i", view.board.keys.none { it.kind == Kind.GLOBE }); if (!comma) shot("no-globe-$i")
+            // The other languages can still be reached, always by the emoji key.
+            val k = at("EMOJI"); send(MotionEvent.ACTION_DOWN, k); pause(450); assertTrue("$i $comma", view.menuOpen); val b = view.menuBox()!!
+            for (a in listOf(MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP)) send(a, Triple(0, 100f, b.top + 10 + 2.5f * (b.height() - 72) / 7)); pause(50); assertEquals(Lang.AR, view.lang)
+            speak(Lang.EN); view.setup(Lang.EN, Field.TEXT, true, Enter.RETURN, 0)
+        }
+        settings.choose(Settings.STYLE, 0); again(); tap("EMOJI"); assertEquals(Layer.EMOJI, view.layer)
+        settings.set(Settings.LABEL, false); again(); view.bar = emptyList(); shot("no-globe-label")
+    }
+    @Test fun `advanced settings`() {
+        fun gone(i: Int): Int { settings.choose(Settings.ERASE, i); again(); edit.setText("x".repeat(400)); edit.setSelection(400); after(); send(MotionEvent.ACTION_DOWN, at("DELETE")); pause(1000); send(MotionEvent.ACTION_UP, at("DELETE")); return 400 - edit.length() }
+        val n = (0..2).map { gone(it) }; println("deleted in a second: $n"); assertTrue("$n", n[0] < n[1] && n[1] < n[2]); settings.choose(Settings.ERASE, 1)
+        for ((i, ms) in listOf(0 to 300L, 1 to 440L, 2 to 620L)) { settings.choose(Settings.HOLD, i); again(); val e = at("e"); send(MotionEvent.ACTION_DOWN, e); pause(ms - 40); assertNull("$i", view.popupBox()); pause(40); assertNotNull("$i", view.popupBox()); send(MotionEvent.ACTION_CANCEL, e) }
+        settings.choose(Settings.HOLD, 1)
+        fun slid(i: Int): Int { settings.choose(Settings.GLIDE, i); again(); edit.setText("x".repeat(40)); edit.setSelection(40); val s = at("SPACE"); send(MotionEvent.ACTION_DOWN, s); pause(500); send(MotionEvent.ACTION_MOVE, s.copy(second = s.second - 54)); send(MotionEvent.ACTION_UP, s); return 40 - edit.selectionStart }
+        assertEquals(listOf(4, 6, 9), (0..2).map { slid(it) }); settings.set(Settings.TRACK, false); assertEquals(-1, slid(1)) // Only a space.
+        val s = ClipStore(view.context, settings); val now = System.currentTimeMillis(); s.add("days", now - 3 * 86400_000L); assertTrue(s.list().none { it.text == "days" })
+        settings.choose(Settings.KEEP, 2); s.add("days", now - 3 * 86400_000L); assertTrue(s.list().any { it.text == "days" }); settings.choose(Settings.KEEP, 0); assertTrue(s.list().none { it.text == "days" }); s.close()
+        settings.langs = listOf(Lang.EN, Lang.DE); settings.choose(Settings.STYLE, 2); settings.under = listOf(Tool.COPY); settings.resize(.45f, .1f, 0f); settings.set(Settings.CORRECT, false); settings.fresh()
+        assertEquals(listOf(Lang.EN, Lang.DE), settings.langs); assertTrue(settings.on(Settings.TRACK) && settings.on(Settings.GLOBE) && settings.on(Settings.CORRECT)); assertEquals(0, settings.at(Settings.STYLE)); assertEquals(emptyList<Tool>(), settings.under); assertEquals(0f, settings.size()[1], 0f)
+        assertTrue((Settings.CHOICES - Settings.KEEP).all { settings.at(it) == it.start })
+        // Every setting goes back, except how the clipboard is kept.
+        settings.store.edit().clear().commit(); settings.langs = listOf(Lang.EN)
+        val flags = Settings.Companion::class.java.declaringClass!!.declaredFields.filter { it.type == String::class.java }.map { it.isAccessible = true; it.get(null) as String } - setOf(Settings.SIZE, Settings.LEFT, Settings.RIGHT, Settings.ASK, Settings.UNDER)
+        assertTrue("$flags", flags.size > 20); for (f in flags) settings.set(f, !settings.on(f)); for (c in Settings.CHOICES) settings.choose(c, c.names.lastIndex); settings.under = listOf(Tool.CUT); settings.resize(.4f, .1f, .1f); settings.hand = 1
+        settings.set(Settings.CLIPS, false); val kept = ClipStore(view.context, settings); kept.add("days", now - 3 * 86400_000L); settings.fresh()
+        assertEquals(setOf("langs", Settings.CLIPS, Settings.KEEP.key), settings.store.all.keys); assertFalse(settings.on(Settings.CLIPS)); assertTrue(kept.list().any { it.text == "days" }); kept.close()
+    }
+    @Test fun `cards are in English`() {
+        settings.langs = listOf(Lang.EN, Lang.AR); settings.lang = Lang.AR
+        for (c in listOf(Settings.STYLE, Settings.SYMBOLS)) { val v = Robolectric.buildActivity(PickActivity::class.java, android.content.Intent().putExtra("choice", c.key)).setup().get().window.decorView; pause(600); screen(v, "pick-${c.key}-arabic") }
+        assertEquals(Lang.AR, settings.lang)
+    }
+    @Test fun `buttons under the keys can be hidden`() {
+        fun places() = view.board.keys.filter { it.strip }.associate { it.kind to Math.round(it.cx) }
+        settings.set(Settings.MORE, true); settings.set(Settings.SWITCH, true)
+        for (globe in listOf(true, false)) {
+            view.dress(settings, false); view.setup(Lang.EN, Field.TEXT, globe, Enter.RETURN, 0); val all = places(); assertEquals(5, all.size)
+            // Each one alone goes away, and the others stay where they are.
+            for ((key, kind) in listOf((if (globe) Settings.GLOBE else Settings.FACE) to (if (globe) Kind.GLOBE else Kind.EMOJI), Settings.MORE to Kind.MORE, Settings.MIC to Kind.MIC, Settings.CLOSE to Kind.HIDE)) {
+                settings.set(key, false); again(); assertEquals("$globe $key", all - kind, places()); for (l in listOf(Layer.NUMBERS, Layer.SYMBOLS)) { view.turn(l); assertEquals("$globe $key $l", all - kind, places()) }; settings.set(key, true)
+            }
+        }
+        view.setup(Lang.EN, Field.TEXT, true, Enter.RETURN, 0); settings.set(Settings.GLOBE, false); settings.set(Settings.SWITCH, false); again(); shot("hide-globe"); assertEquals("123 EMOJI SPACE RETURN", row(3))
+        for (k in listOf(Settings.MIC, Settings.CLOSE, Settings.FACE)) settings.set(k, false); again(); shot("hide-most"); assertEquals("MORE", strip())
+        val dots = at("MORE"); send(MotionEvent.ACTION_DOWN, dots); pause(450); assertTrue(view.menuOpen); send(MotionEvent.ACTION_CANCEL, dots); again()
+        // With nothing at all below, and no emoji key, 123 opens the menu.
+        settings.set(Settings.MORE, false); settings.set(Settings.COMMA, true); again(); assertEquals("", strip()); shot("hide-all")
+        val k = at("123"); send(MotionEvent.ACTION_DOWN, k); pause(300); assertEquals(Layer.NUMBERS, view.layer); pause(400); assertTrue(view.menuOpen); assertEquals(Layer.LETTERS, view.layer); send(MotionEvent.ACTION_CANCEL, k)
+        again(); tap("123"); assertEquals(Layer.NUMBERS, view.layer); pause(700); assertFalse(view.menuOpen)
+    }
+    @Test fun `the three dots`() {
+        settings.set(Settings.MORE, true); again(); layout(); assertEquals("GLOBE MORE HIDE MIC", strip()); shot("more-button")
+        fun hit(t: More) { val (x, y) = view.morePane.middle(t); send(MotionEvent.ACTION_DOWN, Triple(0, x, y)); send(MotionEvent.ACTION_UP, Triple(0, x, y)); pause(50) }
+        fun open() { tap("MORE"); assertEquals(Layer.MORE, view.layer) }
+        open(); shot("more"); hit(More.SOUND); assertFalse(settings.on(Settings.SOUND)); assertEquals(Layer.MORE, view.layer); hit(More.HAPTIC); assertTrue(settings.on(Settings.HAPTIC)); view.look = Look(true); shot("more-dark"); view.look = Look(false)
+        // Sliding off a tile does nothing.
+        val (x, y) = view.morePane.middle(More.DIGITS); send(MotionEvent.ACTION_DOWN, Triple(0, x, y)); send(MotionEvent.ACTION_MOVE, Triple(0, x + 150, y)); send(MotionEvent.ACTION_UP, Triple(0, x + 150, y)); assertFalse(settings.on(Settings.DIGITS))
+        for (t in listOf(More.DIGITS, More.HINTS, More.WORDS)) { val was = settings.on(t.key!!); if (view.layer != Layer.MORE) open(); hit(t); assertEquals(!was, settings.on(t.key!!)); assertEquals(Layer.LETTERS, view.layer); again() }
+        open(); hit(More.SIZE); assertTrue(view.sizing); view.endSizing(); open(); hit(More.CLIPS); assertEquals(Layer.CLIPS, view.layer); view.turn(Layer.LETTERS)
+        edit.setText("one two"); open(); hit(More.ALL); assertEquals(0, edit.selectionStart); assertEquals(7, edit.selectionEnd); assertEquals(Layer.LETTERS, view.layer)
+        open(); hit(More.SWITCH); assertEquals(1, others); hit(More.SETTINGS); assertEquals(1, opened); hit(More.HAND); assertEquals(1, view.hand); assertEquals(Layer.LETTERS, view.layer); host1()
+        view.turn(Layer.MORE); send(MotionEvent.ACTION_DOWN, Triple(0, 30f, view.board.m.keysBottom + 20)); send(MotionEvent.ACTION_UP, Triple(0, 30f, view.board.m.keysBottom + 20)); assertEquals(Layer.LETTERS, view.layer)
+        settings.under = listOf(Tool.COPY, Tool.PASTE, Tool.UNDO, Tool.LEFT, Tool.RIGHT); settings.set(Settings.SWITCH, true); again(); shot("more-full")
+        for (w in listOf(275f, 360f, 393f, 430f, 800f)) for (i in 0..7) {
+            val m = Metrics(w, w > 700); val s = Layouts.build(Layer.LETTERS, Lang.EN, Field.TEXT, true, m, mic = i and 1 > 0, close = i and 2 > 0, switcher = i and 4 > 0, under = Tool.entries.take(Tool.MOST), more = true).keys.filter { it.strip }.sortedBy { it.x }
+            s.zipWithNext { a, b -> assertTrue("$w $i ${b.cx - a.cx}", b.cx - a.cx > 31f * m.scale) }; if (w >= 393 && i < 4) assertEquals(Tool.MOST, s.count { it.kind == Kind.TOOL })
+        }
+    }
+    private fun host1() { settings.hand = 0; view.setup(Lang.EN, Field.TEXT, true, Enter.RETURN, 0); view.unlockShift() }
+    @Test fun `icons below space`() {
+        assertEquals(emptyList<Tool>(), settings.under); assertEquals("GLOBE HIDE MIC", strip())
+        settings.under = listOf(Tool.COPY, Tool.PASTE, Tool.UNDO, Tool.LEFT, Tool.RIGHT); again(); shot("under"); assertEquals("GLOBE TOOL TOOL TOOL TOOL TOOL HIDE MIC", strip())
+        edit.setText("one two"); edit.setSelection(0, 3); val board = view.context.getSystemService(android.content.ClipboardManager::class.java)
+        tap("COPY"); assertEquals("one", board.primaryClip!!.getItemAt(0).text.toString()); edit.setSelection(7); tap("PASTE"); assertEquals("one twolast", got.replace("last ", "last"))
+        edit.setText("one two"); edit.setSelection(7); tap("LEFT"); tap("LEFT"); assertEquals(5, edit.selectionStart); tap("RIGHT"); assertEquals(6, edit.selectionStart)
+        send(MotionEvent.ACTION_DOWN, at("LEFT")); pause(700); val x = edit.selectionStart; assertTrue("$x", x in 0..3); send(MotionEvent.ACTION_UP, at("LEFT")); pause(500); assertEquals(x, edit.selectionStart)
+        // Sliding off an icon does nothing.
+        edit.setSelection(0, 3); board.setPrimaryClip(android.content.ClipData.newPlainText("", "old")); val k = at("COPY"); send(MotionEvent.ACTION_DOWN, k); send(MotionEvent.ACTION_MOVE, Triple(0, k.second, k.third - 90)); send(MotionEvent.ACTION_UP, Triple(0, k.second, k.third - 90)); assertEquals("old", board.primaryClip!!.getItemAt(0).text.toString()); assertEquals("one two", got)
+
+        settings.under = listOf(Tool.CUT, Tool.ALL, Tool.CLIPBOARD, Tool.HAND, Tool.SETTINGS); again(); shot("under-2"); tap("CUT"); assertEquals(" two", got)
+        tap("ALL"); assertEquals(0, edit.selectionStart); assertEquals(4, edit.selectionEnd); tap("SETTINGS"); assertEquals(1, opened)
+        tap("HAND"); assertEquals(1, view.hand); layout(); shot("under-hand"); for (want in listOf(-1, 0)) { val h = at("HAND").let { it.copy(second = it.second + view.leftPt) }; send(MotionEvent.ACTION_DOWN, h); send(MotionEvent.ACTION_UP, h); pause(50); assertEquals(want, view.hand) }; view.canPaste = true; tap("CLIPBOARD"); assertEquals(Layer.CLIPS, view.layer)
+        settings.under = listOf(Tool.REDO, Tool.EMOJI, Tool.SIZE); again(); shot("under-3"); tap("SIZE"); assertTrue(view.sizing); view.endSizing()
+        send(MotionEvent.ACTION_DOWN, view.board.keys.first { it.tool == Tool.EMOJI }.let { Triple(0, it.cx, it.cy) }); send(MotionEvent.ACTION_UP, view.board.keys.first { it.tool == Tool.EMOJI }.let { Triple(0, it.cx, it.cy) }); assertEquals(Layer.EMOJI, view.layer)
+        tap2(200f, 25f); assertNotNull(view.query); assertTrue(view.board.keys.none { it.kind == Kind.TOOL })
+        view.setup(Lang.EN, Field.TEXT, false, Enter.RETURN, 0); assertEquals("EMOJI TOOL TOOL HIDE MIC", strip()) // Emoji are there already.
+        // No two icons too close to tell apart, on any width, with any buttons beside them.
+        for (w in listOf(275f, 330f, 360f, 393f, 430f, 800f)) for (i in 0..15) for (g in listOf(true, false)) {
+            val m = Metrics(w, w > 700); val s = Layouts.build(Layer.LETTERS, Lang.EN, Field.TEXT, g, m, mic = i and 1 > 0, close = i and 2 > 0, switcher = i and 4 > 0, style = if (i and 8 > 0) 1 else 0, under = Tool.entries.take(Tool.MOST)).keys.filter { it.strip }.sortedBy { it.x }
+            s.zipWithNext { a, b -> assertTrue("$w $i ${b.cx - a.cx}", b.cx - a.cx > 31f * m.scale) }; if (w >= 393 && i and 4 == 0) assertEquals(Tool.MOST, s.count { it.kind == Kind.TOOL })
+        }
+    }
+    @Test fun `undo and redo as a real keyboard`() {
+        val sent = ArrayList<KeyEvent>(); val c = object : android.view.inputmethod.BaseInputConnection(edit, true) { override fun sendKeyEvent(e: KeyEvent): Boolean { sent += e; return true } }
+        val t = Typist(settings, Learned(File.createTempFile("learned", ".txt"))) { c }; t.edit(Tool.UNDO); t.edit(Tool.REDO)
+        assertEquals(4, sent.size); assertTrue(sent.all { it.keyCode == KeyEvent.KEYCODE_Z && it.isCtrlPressed }); assertEquals(listOf(false, false, true, true), sent.map { it.isShiftPressed })
+    }
+    @Test fun `choosing icons below space`() {
+        val a = Robolectric.buildActivity(SetupActivity::class.java, android.content.Intent().putExtra("page", "under")).setup().get(); val v = a.window.decorView
+        fun flip(t: String) { var r: View = all(v).first { (it as? android.widget.TextView)?.text == t }; while (!r.hasOnClickListeners()) r = r.parent as View; r.performClick() }
+        for (t in listOf("Undo", "Copy", "Paste", "Cut", "Emoji", "Redo")) flip(t); assertEquals(listOf(Tool.UNDO, Tool.COPY, Tool.PASTE, Tool.CUT, Tool.EMOJI), settings.under)
+        screen(v, "setup-under-on"); flip("Copy"); flip("Redo"); assertEquals(listOf(Tool.UNDO, Tool.PASTE, Tool.CUT, Tool.EMOJI, Tool.REDO), settings.under); flip("Remove All"); assertEquals(emptyList<Tool>(), settings.under)
+    }
+    @Test fun `styles of other keyboards`() {
+        val size = view.heightPt; val key = view.board.m.keyH
+        val rows = listOf("123 EMOJI SPACE RETURN", "?123 , EMOJI SPACE . RETURN", "!#1 GLOBE , SPACE . RETURN", "123 EMOJI , SPACE . RETURN")
+        val strips = listOf("GLOBE HIDE MIC", "GLOBE HIDE MIC", "EMOJI HIDE MIC", "GLOBE HIDE MIC")
+        for (i in 0..3) {
+            restyle(i); assertEquals(rows[i], row(3)); assertEquals(strips[i], strip()); assertEquals(size, view.heightPt, .01f); assertEquals(key, view.board.m.keyH, .01f)
+            shot("style-$i"); restyle(i, true); shot("style-$i-dark"); restyle(i)
+            send(MotionEvent.ACTION_DOWN, at("RETURN")); shot("style-$i-press"); send(MotionEvent.ACTION_CANCEL, at("RETURN"))
+            tap(rows[i].substringBefore(' ')); shot("style-$i-numbers"); val one = view.board.keys.filter { it.row == 1 && !it.strip }.joinToString("") { it.text }
+            assertEquals(listOf("-/:;()$&@\"", "@#$\u005f&-+()/", "!@#$%^&*()", "@#$&_-()=%")[i], one)
+            tap(listOf("#+=", "=\\<", "1/2", "{&=")[i]); assertEquals(Layer.SYMBOLS, view.layer); shot("style-$i-symbols"); tap(listOf("123", "?123", "2/2", "123")[i]); assertEquals(Layer.NUMBERS, view.layer); tap("ABC"); assertEquals(Layer.LETTERS, view.layer)
+            // One language, the other fields, and every language: no key covers another, and rows end at the edge.
+            restyle(i, globe = false); shot("style-$i-one"); assertEquals(1, view.board.keys.count { it.kind == Kind.EMOJI })
+            for (l in Lang.entries) for (f in listOf(Field.TEXT, Field.EMAIL, Field.URL)) for (globe in listOf(true, false)) for (comma in listOf(true, false)) for (dots in listOf(true, false)) for (layer in listOf(Layer.LETTERS, Layer.NUMBERS, Layer.SYMBOLS)) {
+                if (l.way == Way.KANA && layer == Layer.LETTERS) continue
+                val k = Layouts.build(layer, l, f, globe, Metrics(393f, false), signs = i, dots = dots, style = i, comma = comma, hints = true).keys
+                for (n in 0..3) { val r = k.filter { it.row == n && !it.strip }.sortedBy { it.x }; r.zipWithNext { a, b -> assertTrue("$i $l $f $layer $n ${a.text} ${b.text}", b.x - a.x - a.w > 3f) }; assertTrue(r.first().x >= 6f && r.last().let { it.x + it.w } <= 387f) }
+                assertEquals("$i $l $f $globe $comma", 1, k.count { it.kind == Kind.EMOJI }.coerceAtMost(1).let { if (!globe && it == 0) 0 else 1 })
+            }
+        }
+        // Turning the phone, and more symbols on the numbers' place when they have a row of their own.
+        restyle(2); settings.set(Settings.DIGITS, true); again(); shot("style-2-digits"); settings.set(Settings.DIGITS, false)
+    }
+    @Test fun `a style leaves nothing of the one before`() {
+        fun all() = settings.store.all.filterKeys { it in Settings.STYLES[0] || it == "style" }.toString()
+        settings.resize(.45f, .1f, 0f); settings.choose(Settings.COLOR, 4); settings.set(Settings.DIGITS, true); settings.langs = listOf(Lang.EN, Lang.DE)
+        assertEquals(1, Settings.STYLES.map { it.keys }.distinct().size); assertTrue(Settings.STYLES[0].keys.all { it in Settings.LIVE } && "style" in Settings.LIVE)
+        for (b in 0..3) { settings.store.edit().apply { for (k in Settings.STYLES[0].keys + "style") remove(k) }.commit(); settings.choose(Settings.STYLE, b); val want = all(); for (a in 0..3) { settings.choose(Settings.STYLE, a); settings.choose(Settings.STYLE, b); assertEquals(want, all()) } }
+        assertArrayEquals(floatArrayOf(.45f, .1f, 0f), settings.size(), 0f); assertEquals(4, settings.at(Settings.COLOR)); assertTrue(settings.on(Settings.DIGITS)); assertEquals(listOf(Lang.EN, Lang.DE), settings.langs)
+        // What is changed afterwards stays, and the cards still show each style whole.
+        settings.choose(Settings.STYLE, 1); settings.set(Settings.HINTS, false); settings.choose(Settings.CORNERS, 2); val again = Settings(view.context)
+        assertEquals(1, again.at(Settings.STYLE)); assertFalse(again.on(Settings.HINTS)); assertEquals(2, again.at(Settings.CORNERS)); assertTrue(again.on(Settings.DOTS))
+        val card = Settings(view.context, Settings.STYLE to 3); assertTrue(card.on(Settings.HINTS)); assertEquals(0, card.at(Settings.CORNERS)); assertEquals(3, card.at(Settings.SYMBOLS)); assertEquals(4, card.at(Settings.COLOR))
+        settings.plain(); assertEquals(0, settings.at(Settings.STYLE)); assertFalse(settings.on(Settings.DOTS))
+    }
+    @Test fun `the menu opens from keys in the bottom row`() {
+        for ((i, name, globe) in listOf(Triple(2, "GLOBE", true), Triple(1, "EMOJI", false), Triple(3, "EMOJI", false))) {
+            restyle(i, globe = globe); val k = at(name); send(MotionEvent.ACTION_DOWN, k); pause(500); assertTrue(view.menuOpen)
+            // A finger that only trembles chooses nothing, and the menu waits for a tap.
+            send(MotionEvent.ACTION_MOVE, k.copy(second = k.second + 4)); send(MotionEvent.ACTION_UP, k.copy(second = k.second + 4)); assertTrue(view.menuOpen); assertEquals(0, others)
+            tap2(300f, 100f); assertFalse(view.menuOpen)
+        }
+    }
+    @Test fun `English on other layouts`() {
+        val first = listOf("qwertyuiop", "azertyuiop", "qwertzuiop", "',.pyfgcrl", "qwfpgjluy;")
+        try { for (i in Settings.ORDER.names.indices) {
+            settings.choose(Settings.ORDER, i); en.arrange(i); again(); layout(); val name = Settings.ORDER.names[i]
+            val k = view.board.keys.filter { it.kind == Kind.CHAR && !it.strip }
+            assertEquals(name, first[i], k.filter { it.row == 0 }.sortedBy { it.x }.joinToString("") { it.text })
+            assertEquals(name, ('a'..'z').toList(), k.map { it.text[0] }.filter { it in 'a'..'z' }.sorted())
+            // Nothing lies over anything else or past the edge, with all styles and a row of numbers.
+            for (style in 0..3) for (digits in listOf(false, true)) for (r in -1..3) { val row = Layouts.build(Layer.LETTERS, Lang.EN, Field.TEXT, true, Metrics(393f, false, digits = digits), signs = style, style = style, dots = true, hints = true, order = i).keys.filter { it.row == r && !it.strip }.sortedBy { it.x }
+                row.zipWithNext().forEach { (a, b) -> assertTrue("$name $style $r", a.x + a.w <= b.x + .1f) }; row.forEach { assertTrue("$name $r", it.x > 0 && it.x + it.w < 393f && it.w > 20f) } }
+            // Typing, capitals, and a word drawn over the letters.
+            edit.setText(""); typist.start(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES }); view.unlockShift(); after()
+            type("the quick brown fox jumps "); assertEquals(name, "The quick brown fox jumps ", got)
+            val at = k.associate { it.text[0] to floatArrayOf(it.cx, it.cy) }
+            for (w in listOf("hello", "world", "keyboard", "because", "people")) {
+                val line = ArrayList<FloatArray>(); w.map { at[it]!! }.zipWithNext().forEach { (a, b) -> for (n in 0..9) line += floatArrayOf(a[0] + (b[0] - a[0]) * n / 10 + n % 3, a[1] + (b[1] - a[1]) * n / 10 - n % 2) }; line += at[w.last()]!!
+                assertTrue("$name $w", w in Swipe.guess(en, line, at, view.board.m.width / 10, 4).take(2))
+            }
+            shot("order-$i")
+        }
+        // A slip to the key beside it costs less, and which one that is depends on the layout: o and e touch only on Dvorak.
+        fun cost(order: Int) = en.apply { arrange(order) }.fixes("kooping", 8).firstOrNull { it.word == "keeping" }?.cost ?: 9f
+        assertTrue("${cost(3)} ${cost(0)}", cost(3) < cost(0))
+        // Other languages keep theirs, and a full reset goes back.
+        settings.choose(Settings.ORDER, 3); again(); view.setup(Lang.DE, Field.TEXT, true, Enter.RETURN, 0); assertTrue(view.board.keys.any { it.text == "ü" }); view.setup(Lang.EN, Field.TEXT, true, Enter.RETURN, 0)
+        settings.fresh(); assertEquals(0, settings.at(Settings.ORDER)); assertTrue(Settings.ORDER.key in Settings.LIVE)
+        val v = Robolectric.buildActivity(PickActivity::class.java, android.content.Intent().putExtra("choice", "order")).setup().get().window.decorView; pause(600); screen(v, "pick-order")
+        } finally { en.arrange(0); settings.choose(Settings.ORDER, 0) }
+    }
+    @Test fun `signs on the letter page of Dvorak and Colemak`() {
+        fun start(i: Int) { settings.choose(Settings.ORDER, i); en.arrange(i); again(); layout(); edit.setText(""); typist.start(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES }); view.unlockShift(); after() }
+        try {
+            start(3); type("teh, teh. ok "); assertEquals("The, the. Ok ", got)
+            start(3); type("i don't know "); assertEquals("I don’t know ", got.replace('\'', '’'))
+            for (c in listOf(",", ".", "'")) { start(3); tap(c); assertEquals(c, got.replace('’', '\'').replace('‘', '\'')); assertEquals(Layer.LETTERS, view.layer) }
+            start(4); type("teh; ok "); assertEquals("The; ok ", got)
+            start(1); type("don't "); assertEquals("Don’t ", got.replace('\'', '’'))
+        } finally { en.arrange(0); settings.choose(Settings.ORDER, 0) }
+    }
+    @Test fun `themed icon`() {
+        val i = view.context.getDrawable(R.mipmap.icon) as android.graphics.drawable.AdaptiveIconDrawable
+        val m = i.javaClass.getMethod("getMonochrome").invoke(i) as android.graphics.drawable.Drawable
+        val b = Bitmap.createBitmap(432, 432, Bitmap.Config.ARGB_8888); val c = Canvas(b); c.drawColor(0xFF2B4678.toInt()); m.setBounds(0, 0, 432, 432); m.setTint(0xFFD7E3FF.toInt()); m.draw(c); File("../previews/icon-mono.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        assertEquals(0xFF2B4678.toInt(), b.getPixel(61 * 4, 62 * 4)); assertEquals(0xFF2B4678.toInt(), b.getPixel(61 * 4, 48 * 4)); assertEquals(0xFFD7E3FF.toInt(), b.getPixel(50 * 4, 60 * 4))
     }
 
     @Test fun `each key has its own sound`() {

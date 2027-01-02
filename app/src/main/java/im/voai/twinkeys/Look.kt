@@ -15,6 +15,10 @@ class Look(val dark: Boolean, private val tint: Int? = null, accent: Int? = null
     val panel = if (black) 0xFF000000.toInt() else if (dark) mix(0xFF1C1C1E.toInt(), .26f) else mix(0xFFE2E3E8.toInt(), .30f)
     val edge = if (dark) 0x26FFFFFF else 0x66FFFFFF
     val key = if (black) 0xFF2A2A2C.toInt() else if (dark) mix(0xFF404042.toInt(), .32f) else mix(0xFFFFFFFF.toInt(), .05f)
+    /** Shift, delete and others, for styles where they are darker than the letters. */
+    val side = if (black) 0xFF17171A.toInt() else if (dark) mix(0xFF2D2D30.toInt(), .30f) else mix(0xFFC9CBD3.toInt(), .42f)
+    /** The small symbols on the letters. */
+    val hint = if (dark) 0xB3EBEBF5.toInt() else 0xA63C3C43.toInt()
     val held = if (black) 0xFF161618.toInt() else if (dark) mix(0xFF2C2C2E.toInt(), .28f) else mix(0xFFDDDEE3.toInt(), .36f)
     val ink = if (dark) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
     val soft = if (dark) 0xFFD5D5DA.toInt() else 0xFF2A2A2D.toInt()
@@ -128,12 +132,62 @@ class Icons {
         for (i in 0..3) { c.drawCircle(-7.8f + i * 5.2f, -3.4f, 1.15f, p) }
     }
 
+    /** A keyboard between two arrows: goes to another keyboard app. */
+    fun swap(c: Canvas, x: Float, y: Float, color: Int) = draw(c, x, y, 1f, color, 1.75f) {
+        r.set(-13.4f, -11.6f, 13.4f, 4.6f); c.drawRoundRect(r, 3.4f, 3.4f, p)
+        for (s in listOf(-1f, 1f)) { path.moveTo(5.4f * s, 7.4f); path.lineTo(9.2f * s, 10.6f); path.lineTo(5.4f * s, 13.8f) }
+        c.drawPath(path, p); c.drawLine(-9f, 10.6f, 9f, 10.6f, p)
+        c.drawLine(-4.6f, .4f, 4.6f, .4f, p); p.style = Paint.Style.FILL
+        for (row in 0..1) for (i in 0..3) c.drawCircle(-7.8f + i * 5.2f, -7.2f + row * 3.8f, 1.15f, p)
+    }
+
+    /** Three dots: more options. */
+    fun dots(c: Canvas, x: Float, y: Float, color: Int) = draw(c, x, y, 1f, color, 1f) { p.style = Paint.Style.FILL; for (i in -1..1) c.drawCircle(i * 7.6f, 0f, 2.35f, p) }
+    /** The bar with three words. */
+    fun words(c: Canvas, x: Float, y: Float, color: Int) = draw(c, x, y, 1f, color, 1.75f) {
+        r.set(-14f, -7.5f, 14f, 7.5f); c.drawRoundRect(r, 4f, 4f, p); for (i in -1..1) c.drawLine(i * 8.6f - 2f, 0f, i * 8.6f + 2f, 0f, p)
+    }
+    fun speaker(c: Canvas, x: Float, y: Float, color: Int) = draw(c, x, y, 1f, color, 1.75f) {
+        path.moveTo(-11f, -3.4f); path.lineTo(-6.6f, -3.4f); path.lineTo(-.8f, -8.4f); path.lineTo(-.8f, 8.4f); path.lineTo(-6.6f, 3.4f); path.lineTo(-11f, 3.4f); path.close(); c.drawPath(path, p)
+        for (q in listOf(4.4f, 9f)) { r.set(-q - .4f, -q, q - .4f, q); r.offset(2f, 0f); c.drawArc(r, -42f, 84f, false, p) }
+    }
+    /** A phone that shakes. */
+    fun shaking(c: Canvas, x: Float, y: Float, color: Int) = draw(c, x, y, 1f, color, 1.75f) {
+        r.set(-5f, -9.5f, 5f, 9.5f); c.drawRoundRect(r, 2.6f, 2.6f, p)
+        for (s in listOf(-1f, 1f)) { c.drawLine(9f * s, -5f, 9f * s, 5f, p); c.drawLine(12.8f * s, -2.4f, 12.8f * s, 2.4f, p) }
+    }
     fun tool(c: Canvas, t: Tool, x: Float, y: Float, color: Int, hand: Int) = when (t) {
         Tool.CLIPBOARD -> clipboard(c, x, y, color, .82f)
         Tool.HAND -> board(c, x, y, color, hand)
         Tool.LEFT, Tool.RIGHT -> draw(c, x, y, 1f, color, 1.8f) {
             val s = if (t == Tool.LEFT) -1f else 1f
             c.drawLine(-8f, 0f, 8f, 0f, p); path.moveTo(2.4f * s, -5.6f); path.lineTo(8f * s, 0f); path.lineTo(2.4f * s, 5.6f); c.drawPath(path, p)
+        }
+        Tool.EMOJI -> smile(c, x, y, color, .84f)
+        Tool.PASTE -> draw(c, x, y, .82f, color, 2f) {
+            path.moveTo(-3.8f, -9.6f); path.lineTo(-6.4f, -9.6f); path.quadTo(-9f, -9.6f, -9f, -7f); path.lineTo(-9f, 9.6f); path.quadTo(-9f, 12.2f, -6.4f, 12.2f)
+            path.lineTo(6.4f, 12.2f); path.quadTo(9f, 12.2f, 9f, 9.6f); path.lineTo(9f, -7f); path.quadTo(9f, -9.6f, 6.4f, -9.6f); path.lineTo(3.8f, -9.6f)
+            path.moveTo(0f, -2.6f); path.lineTo(0f, 7.2f); path.moveTo(-4f, 3.4f); path.lineTo(0f, 7.4f); path.lineTo(4f, 3.4f); c.drawPath(path, p)
+            r.set(-3.9f, -12.2f, 3.9f, -7.2f); c.drawRoundRect(r, 1.8f, 1.8f, p)
+        }
+        // Two sheets.
+        Tool.COPY -> draw(c, x, y, 1f, color, 1.7f) {
+            r.set(-3.6f, -4.2f, 8.8f, 10f); c.drawRoundRect(r, 2.6f, 2.6f, p)
+            path.moveTo(-6.6f, 5.6f); path.quadTo(-8.8f, 5.4f, -8.8f, 3f); path.lineTo(-8.8f, -7.4f); path.quadTo(-8.8f, -10f, -6.2f, -10f); path.lineTo(1.6f, -10f); path.quadTo(3.8f, -10f, 4.2f, -7.4f); c.drawPath(path, p)
+        }
+        // Scissors.
+        Tool.CUT -> draw(c, x, y, 1f, color, 1.7f) {
+            c.drawCircle(-5f, 6.6f, 3.1f, p); c.drawCircle(5f, 6.6f, 3.1f, p); c.drawLine(-3.5f, 3.8f, 5.2f, -10f, p); c.drawLine(3.5f, 3.8f, -5.2f, -10f, p)
+        }
+        Tool.UNDO, Tool.REDO -> draw(c, x, y, 1f, color, 1.8f) {
+            if (t == Tool.REDO) c.scale(-1f, 1f)
+            path.moveTo(-4.4f, -8.6f); path.lineTo(-9f, -4f); path.lineTo(-4.4f, .6f); path.moveTo(-9f, -4f); path.lineTo(3.4f, -4f)
+            path.cubicTo(11f, -4f, 11f, 7.6f, 3.4f, 7.6f); path.lineTo(-2.6f, 7.6f); c.drawPath(path, p)
+        }
+        // Arrows to two corners.
+        Tool.SIZE -> draw(c, x, y, 1f, color, 1.8f) {
+            for (s in listOf(-1f, 1f)) { path.moveTo(1.8f * s, -1.8f * s); path.lineTo(8.4f * s, -8.4f * s); path.moveTo(2.4f * s, -8.4f * s); path.lineTo(8.4f * s, -8.4f * s); path.lineTo(8.4f * s, -2.4f * s) }
+            c.drawPath(path, p)
         }
         // A corner frame around an A.
         Tool.ALL -> draw(c, x, y, 1f, color, 1.7f) {
@@ -158,6 +212,11 @@ class Icons {
         path.moveTo(-3.8f, -8f); path.lineTo(3.8f, -8f); path.moveTo(-2.7f, -8f); path.lineTo(-2.7f, -2.2f); path.lineTo(-5.4f, 1.6f); path.lineTo(5.4f, 1.6f); path.lineTo(2.7f, -2.2f); path.lineTo(2.7f, -8f)
         if (fill) p.style = Paint.Style.FILL_AND_STROKE
         c.drawPath(path, p); c.drawLine(0f, 1.6f, 0f, 8.4f, p)
+    }
+
+    fun lock(c: Canvas, x: Float, y: Float, color: Int) = draw(c, x, y, 1f, color, 2.2f) {
+        path.moveTo(-5f, -2f); path.lineTo(-5f, -6f); path.cubicTo(-5f, -13f, 5f, -13f, 5f, -6f); path.lineTo(5f, -2f); c.drawPath(path, p)
+        p.style = Paint.Style.FILL; r.set(-8.5f, -2f, 8.5f, 11f); c.drawRoundRect(r, 3f, 3f, p)
     }
 
     fun cross(c: Canvas, x: Float, y: Float, color: Int) = draw(c, x, y, 1f, color, 1.8f) { c.drawLine(-5f, -5f, 5f, 5f, p); c.drawLine(5f, -5f, -5f, 5f, p) }

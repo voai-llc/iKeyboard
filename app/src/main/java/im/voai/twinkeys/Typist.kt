@@ -32,6 +32,13 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
     private var spaceAt = 0L
     private var drawn: Pair<String, List<String>>? = null
     private var ready: Triple<String, String, List<Suggestion>>? = null
+    /** This language has no list of words, so everything typed is worth learning. */
+    var listless = false
+    companion object {
+        private val QUOTES = setOf("\"", "'", "-")
+        /** Part of a word. Many scripts write vowels as marks, and some use invisible joiners. */
+        fun part(c: Char) = c.isLetterOrDigit() || c == '\'' || c == '’' || c == '\u200c' || c == '\u200d' || Character.getType(c).let { it == Character.NON_SPACING_MARK.toInt() && c < '\ufe00' || it == Character.COMBINING_SPACING_MARK.toInt() }
+    }
 
     fun start(info: EditorInfo, again: Boolean = false) {
         this.info = info; undo = null; autoSpace = false; spaceAt = 0; ready = null; drawn = null
@@ -122,24 +129,44 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
         raw = all.substring(b.last().first); show(); c.endBatchEdit()
     }
 
-    private fun part(c: Char) = c.isLetterOrDigit() || c == '\'' || c == '’' || Character.getType(c) == Character.NON_SPACING_MARK.toInt()
+    /** Vietnamese: the word so far is taken up again after a tap into it, so that marks can still be added. */
+    private fun telex(s: String) {
+        val c = connection() ?: return
+        undo = null; autoSpace = false; spaceAt = 0; drawn = null
+        c.beginBatchEdit()
+        if (raw.isEmpty() && c.getSelectedText(0).isNullOrEmpty()) before(9).takeLastWhile { it.isLetter() }.let { if (it.length in 1..8) { c.deleteSurroundingText(it.length, 0); raw = it } }
+        raw = Telex.add(raw, s[0]); show(); c.endBatchEdit()
+    }
+    private val gap get() = if (lang.joined) "" else " "
+    /** Thai, Lao and Khmer have no spaces, so a word is what the phone's dictionary says it is. */
+    private fun lastWord(s: String): String { val i = BreakIterator.getWordInstance(java.util.Locale.forLanguageTag(lang.code)); i.setText(s); val end = i.last(); return s.substring(i.previous().coerceIn(0, end)) }
     private fun before(n: Int) = connection()?.getTextBeforeCursor(n, 0)?.toString() ?: ""
 
     class Spot(val previous: String, val typed: String, val capital: Boolean)
 
+    /** The text around the cursor. Every question to the app is a wait for it, so this asks all of it at once. */
+    data class Glance(val before: String, val after: Char?, val selected: Boolean) { val end get() = after == null || after == '\n' }
+    /** May run on another thread, with the [c] of when it was asked for. */
+    fun glance(c: InputConnection? = connection()): Glance? {
+        c ?: return null
+        if (android.os.Build.VERSION.SDK_INT >= 31) c.getSurroundingText(80, 1, 0)?.let { t ->
+            val n = t.text.length; val a = minOf(t.selectionStart, t.selectionEnd); val b = maxOf(t.selectionStart, t.selectionEnd)
+            if (a in 0..n && b in 0..n) return Glance(t.text.substring(0, a), t.text.getOrNull(b), a != b)
+        }
+        return Glance(c.getTextBeforeCursor(80, 0)?.toString() ?: "", c.getTextAfterCursor(1, 0)?.firstOrNull(), !c.getSelectedText(0).isNullOrEmpty())
+    }
+
     /** The word being typed and the one before it. Null when suggestions make no sense here. */
-    fun spot(): Spot? {
-        if (!wordy) return null
-        val c = connection() ?: return null
-        if (!c.getSelectedText(0).isNullOrEmpty()) return null
-        if (c.getTextAfterCursor(1, 0)?.firstOrNull()?.isLetterOrDigit() == true) return null
-        val b = before(80)
-        val typed = b.takeLastWhile(::part).trimStart('\'', '’')
+    fun spot(): Spot? = if (wordy) spot(glance()) else null
+    fun spot(g: Glance?): Spot? {
+        if (!wordy || g == null || g.selected || g.after?.isLetterOrDigit() == true && !lang.joined) return null
+        val b = g.before
+        val typed = b.takeLastWhile(Companion::part).trimStart('\'', '’').let { if (lang.joined && it.isNotEmpty()) lastWord(it) else it }
         val rest = b.dropLast(typed.length)
         if (typed.isNotEmpty() && rest.lastOrNull()?.let { it in "@#/\\_.-:" } == true) return null
         val gap = rest.trimEnd()
-        val previous = if (gap.isEmpty() || gap.last() in ".!?؟\n" || '\n' in rest.substring(gap.length)) "" else gap.takeLastWhile(::part)
-        return Spot(previous, typed, capital())
+        val previous = if (gap.isEmpty() || gap.last() in ".!?؟।॥\n" || '\n' in rest.substring(gap.length)) "" else gap.takeLastWhile(Companion::part).let { if (lang.joined && it.isNotEmpty()) lastWord(it) else it }
+        return Spot(previous, typed, capital(g))
     }
 
     /** Puts in a word that was drawn, with a space before it when needed. The other guesses go in the bar. */
@@ -147,16 +174,14 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
         settle()
         val c = connection() ?: return
         val all = guesses.map { w -> curl(if (shift == Shift.LOCK) lang.up(w) else if (shift == Shift.ON) lang.title(w) else w) }
-        val b = before(1); val gap = if (b.isNotEmpty() && !b[0].isWhitespace() && b[0] !in "([{“‘\"'’/@#-") " " else ""
-        c.commitText(gap + all[0], 1)
+        val b = before(1); val space = if (b.isNotEmpty() && !b[0].isWhitespace() && b[0] !in "([{“‘\"'’/@#-") gap else ""
+        c.commitText(space + all[0], 1)
         drawn = all[0] to all; undo = "" to all[0]; autoSpace = false; spaceAt = 0; ready = null
     }
 
     fun suggest(s: Spot): List<Suggestion> = drawn?.takeIf { it.first == s.typed }?.second?.take(3)?.map { Suggestion(it, Slot.PLAIN) } ?: Suggest.bar(words, learned, lang, s.previous, s.typed, s.capital, settings.on(Settings.CORRECT) && !careful, synchronized(refused) { refused.toSet() })
     fun ending(s: Spot, bar: List<Suggestion>): String? = if (s.typed.isEmpty() || drawn?.first == s.typed) null else
         Suggest.ending(words, learned, lang, s.typed, bar, synchronized(refused) { refused.toSet() })
-    /** True when nothing follows the cursor on its line. */
-    fun atEnd() = connection()?.getTextAfterCursor(1, 0)?.let { it.isEmpty() || it[0] == '\n' } ?: false
     /** Space while [rest] is shown in grey after [typed]: takes the whole word. */
     fun accept(typed: String, rest: String): Boolean {
         settle(); val s = spot() ?: return false
@@ -168,8 +193,11 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
     }
     fun remember(s: Spot, bar: List<Suggestion>) { ready = Triple(s.previous, s.typed, bar) }
 
-    fun capital(): Boolean = lang.way == Way.WORDS && settings.on(Settings.CAPS) && info.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
-        (connection()?.getCursorCapsMode(info.inputType) ?: 0) != 0
+    private val capitals get() = lang.cased && settings.on(Settings.CAPS) && info.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT
+    fun capital(): Boolean = capitals && capital(glance())
+    fun capital(g: Glance?): Boolean = g != null && capitals && android.text.TextUtils.getCapsMode(g.before, g.before.length, info.inputType) != 0
+    /** After a letter the next one is small, except where the app wants only capitals. */
+    val shouts get() = info.inputType and InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS != 0
 
     private fun curl(s: String) = if (settings.on(Settings.SMART) && free) s.replace('\'', '’') else s
 
@@ -190,7 +218,7 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
     private fun learn(previous: String, word: String) {
         if (private || word.any { it.isDigit() }) return
         val plain = word.replace('’', '\'')
-        val known = words?.has(lang.down(plain)) ?: true
+        val known = words?.has(lang.down(plain)) ?: !listless
         // A word at the start of a sentence says nothing about how it is normally written.
         learned.saw(previous, if (previous.isEmpty() && known) words?.display(lang.down(plain)) ?: plain else plain, known)
     }
@@ -198,13 +226,14 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
     fun text(s: String) {
         if (lang.converts) return sounds(s)
         if (lang.way == Way.HANGUL && s.length == 1 && Hangul.part(s[0])) return hangul(s)
+        if (lang.way == Way.TELEX && s.length == 1 && s[0].isLetter()) return telex(s)
         settle(); undo = null
         val c = connection() ?: return
         var out = s
-        val ends = s.length == 1 && s[0] in ".,!?;:)…،؟؛\""
-        if (autoSpace && s.length == 1 && s[0] in ".,!?;:)…،؟؛" && before(1) == " ") c.deleteSurroundingText(1, 0)
+        val ends = s.length == 1 && s[0] in ".,!?;:)…،؟؛।॥\""
+        if (autoSpace && s.length == 1 && s[0] in ".,!?;:)…،؟؛।॥" && before(1) == " ") c.deleteSurroundingText(1, 0)
         autoSpace = false
-        if (settings.on(Settings.SMART) && free) {
+        if (s in QUOTES && settings.on(Settings.SMART) && free) {
             val last = before(1).lastOrNull(); val opens = last == null || last.isWhitespace() || last in "([{“‘-—"
             if (s == "\"") out = if (opens) "“" else "”"
             if (s == "'") out = if (opens) "‘" else "’"
@@ -228,8 +257,8 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
         autoSpace = false
         if (quick && free && settings.on(Settings.PERIOD)) {
             val b = before(2)
-            if (b.length == 2 && b[1] == ' ' && (b[0].isLetterOrDigit() || b[0] in ")”’\"'")) {
-                c.beginBatchEdit(); c.deleteSurroundingText(1, 0); c.commitText(". ", 1); c.endBatchEdit(); spaceAt = 0; undo = null; return
+            if (b.length == 2 && b[1] == ' ' && (part(b[0]) || b[0] in ")”\"")) {
+                c.beginBatchEdit(); c.deleteSurroundingText(1, 0); c.commitText(if (lang.script.danda) "। " else ". ", 1); c.endBatchEdit(); spaceAt = 0; undo = null; return
             }
         }
         undo = null
@@ -240,9 +269,9 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
         settle()
         val spot = spot() ?: return
         val out = if (s.slot == Slot.TYPED) s.text else curl(s.text)
-        connection()?.apply { beginBatchEdit(); if (spot.typed.isNotEmpty()) deleteSurroundingText(spot.typed.length, 0); commitText("$out ", 1); endBatchEdit() }
+        connection()?.apply { beginBatchEdit(); if (spot.typed.isNotEmpty()) deleteSurroundingText(spot.typed.length, 0); commitText(out + gap, 1); endBatchEdit() }
         if (s.slot == Slot.TYPED) { synchronized(refused) { refused += lang.down(s.text).replace('’', '\'') }; if (!private) learned.keep(s.text.replace('’', '\'')) }
-        learn(spot.previous, out); autoSpace = true; undo = null; spaceAt = 0
+        learn(spot.previous, out); autoSpace = !lang.joined; undo = null; spaceAt = 0
     }
 
     fun emoji(s: String) { settle(); undo = null; autoSpace = false; connection()?.commitText(s, 1) }
@@ -271,13 +300,28 @@ class Typist(private val settings: Settings, var learned: Learned, private val c
     }
     private fun word(b: String): Int { val t = b.trimEnd(); val n = t.takeLastWhile { !it.isWhitespace() }.length; return maxOf(1, b.length - t.length + n) }
     /** Length of the last thing that looks like one character, such as a whole flag or family emoji. */
-    private fun last(b: String): Int { val i = BreakIterator.getCharacterInstance(); i.setText(b); val end = i.last(); return maxOf(1, end - i.previous()) }
+    private fun last(b: String): Int {
+        // Scripts where several signs make up one shape: only the last sign goes, since the others may be right.
+        if (b.last() in '\u0590'..'\u18ff') return if (b.length > 1 && b[b.length - 2] == '\u200d') 2 else 1
+        val i = BreakIterator.getCharacterInstance(); i.setText(b); val end = i.last(); return maxOf(1, end - i.previous())
+    }
 
-    fun press(code: Int) {
+    /** Copy and cut as from the app's own menu. Undo and redo as from a real keyboard, which more apps understand. */
+    fun edit(what: Tool) {
+        settle()
+        when (what) {
+            Tool.COPY -> connection()?.performContextMenuAction(android.R.id.copy)
+            Tool.CUT -> connection()?.performContextMenuAction(android.R.id.cut)
+            Tool.UNDO -> press(KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON)
+            Tool.REDO -> press(KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON or KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON)
+            else -> {}
+        }
+    }
+    fun press(code: Int, meta: Int = 0) {
         val now = SystemClock.uptimeMillis()
         connection()?.apply {
-            sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, 0, -1, 0, KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE))
-            sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0, 0, -1, 0, KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE))
+            sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, meta, -1, 0, KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE))
+            sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0, meta, -1, 0, KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE))
         }
     }
 

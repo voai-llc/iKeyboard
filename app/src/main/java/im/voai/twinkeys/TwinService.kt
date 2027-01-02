@@ -78,8 +78,9 @@ class TwinService : InputMethodService(), Host {
             }
             return
         }
-        if (lists[lang] == null) work.execute {
-            val w = Words(assets.open("${lang.code}.txt"), lang)
+        val has = Packs.has(this, lang); typist.listless = !has
+        if (lists[lang] == null && has) work.execute {
+            val w = runCatching { Words(Packs.open(this, lang), lang).apply { arrange(settings.at(Settings.ORDER)) } }.getOrNull() ?: return@execute
             main.post { lists[lang] = w; if (typist.lang == lang) { typist.words = w; refresh() } }
         }
     }
@@ -104,13 +105,16 @@ class TwinService : InputMethodService(), Host {
                 val n = i.getInsets(WindowInsets.Type.navigationBars())
                 f.setPadding(n.left, 0, n.right, 0)
                 val dp = resources.displayMetrics.density; val bar = WindowInsets.Type.captionBar()
-                v.navigation = roomBelow(android.os.Build.VERSION.SDK_INT, i.getInsetsIgnoringVisibility(bar).bottom / dp, i.isVisible(bar),
-                    i.getInsets(WindowInsets.Type.tappableElement()).bottom / dp, n.bottom / dp, buttonBar())
+                // Someone who wants less room below gets it where the phone does not say if its buttons are there.
+                below = { roomBelow(android.os.Build.VERSION.SDK_INT, i.getInsetsIgnoringVisibility(bar).bottom / dp, i.isVisible(bar),
+                    i.getInsets(WindowInsets.Type.tappableElement()).bottom / dp, n.bottom / dp, buttonBar(), if (settings.at(Settings.CHIN) < 2) 0f else 48f) }
+                v.navigation = below()
                 i
             }
         }
     }
 
+    private var below = { 0f }
     /** True when the phone is set to navigation buttons, and false for gestures or when it does not say. */
     private fun buttonBar(): Boolean {
         val id = resources.getIdentifier("config_navBarInteractionMode", "integer", "android")
@@ -131,7 +135,7 @@ class TwinService : InputMethodService(), Host {
         started = true; capital = null
         dictation.stop(); sounds.refresh(); sounds.wake()
         settings.store.getInt("forget", 0).let { if (it != forgot) { forgot = it; learned.values.forEach { l -> l.forget() } } }
-        dress(v); v.preview = settings.on(Settings.PREVIEW)
+        dress(v); v.endSizing()
         glass?.let { g ->
             g.show(settings.on(Settings.GLASS)); blur?.on = settings.on(Settings.GLASS)
         }
@@ -145,15 +149,17 @@ class TwinService : InputMethodService(), Host {
         val offer = clips.fresh
         v.unlockShift(); v.bar = emptyList(); refresh(); cursorAt = info.initialSelStart; watchCursor()
         v.offer = offer; canPaste() // Typing puts the suggestions back.
+        if (settings.takeAsk()) v.resize()
     }
     /** Passwords and e-mail addresses take Latin letters, and some apps take nothing that is still being put together. */
     private fun langFor(info: EditorInfo): Lang {
-        val l = settings.lang; if (l.way == Way.WORDS) return l
+        val l = settings.lang; if (l.way == Way.WORDS && l.alts.isEmpty()) return l
         val kind = info.inputType and InputType.TYPE_MASK_VARIATION; val text = info.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT
         return if (info.inputType == InputType.TYPE_NULL || text && kind in listOf(InputType.TYPE_TEXT_VARIATION_PASSWORD, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD, InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
                 InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS)) Lang.EN else l
     }
     private fun dress(v: BoardView) {
+        if (v.isAttachedToWindow) v.navigation = below()
         v.dress(settings, resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
         val light = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
         window.window?.insetsController?.setSystemBarsAppearance(if (v.look.dark) 0 else light, light)
@@ -161,6 +167,10 @@ class TwinService : InputMethodService(), Host {
     /** The look was changed while the keyboard is open, in our own settings. Android keeps only a weak hold on this, so it needs a name. */
     private val watch = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         val v = view
+        if (v != null && started && key == Settings.ASK && settings.takeAsk()) v.resize()
+        if (key == Packs.NEWS) { lists.remove(typist.lang); if (!typist.lang.converts) { loadWords(typist.lang); if (started) refresh(late = true) } }
+        // null: everything was changed at once.
+        if (key == null || key == Settings.ORDER.key) lists[Lang.EN]?.arrange(settings.at(Settings.ORDER))
         if (v != null && started && key in Settings.LIVE) { dress(v); v.setup(v.lang, v.field, v.globe, v.enter, v.hand); refresh(late = true) }
     }
     private fun canPaste() { view?.canPaste = settings.on(Settings.PASTE) && clips.any }
@@ -199,7 +209,7 @@ class TwinService : InputMethodService(), Host {
 
     override fun onFinishInputView(finishing: Boolean) {
         typist.settle(); super.onFinishInputView(finishing); started = false; erasing = false; ending = null; anchor = null; view?.ghost = null
-        dictation.stop(); view?.reset(); val all = learned.values.toList(); work.execute { all.forEach { it.save() } }
+        dictation.stop(); view?.endSizing(); view?.reset(); val all = learned.values.toList(); work.execute { all.forEach { it.save() } }
     }
     override fun onDestroy() { settings.store.unregisterOnSharedPreferenceChangeListener(watch); owner?.close(); clips.close(); dictation.stop(); sounds.close(); work.shutdown(); super.onDestroy() }
 
@@ -217,15 +227,14 @@ class TwinService : InputMethodService(), Host {
     }
 
     /** Brings capitals and suggestions up to date with the text. The searching happens off the main thread. */
-    private fun refresh(late: Boolean = false) {
+    private fun refresh(late: Boolean = false, letter: Boolean = false) {
         val v = view ?: return
-        // News of an earlier key can arrive after a tap on shift, and must not undo it.
-        typist.capital().let { if (!late || it != capital) v.autoShift(it); capital = it }
+        if (work.isShutdown) return
         if (!late) v.offer = null
         val mine = ++turn
         ending = null; if (!late) cursorAt = -2; placeGhost()
         if (typist.lang.converts) {
-            v.bar = emptyList(); val raw = typist.raw
+            capitals(false, late); v.bar = emptyList(); val raw = typist.raw
             if (raw.isEmpty() && !settings.on(Settings.PREDICT)) { v.offerWays(emptyList(), -1, false); return }
             val done = typist.ready()
             if (done != null) { v.offerWays(done.map { it.text }, typist.at, raw.isNotEmpty()); return }
@@ -234,19 +243,29 @@ class TwinService : InputMethodService(), Host {
             return
         }
         v.offerWays(emptyList(), -1, false)
-        val s = if (settings.on(Settings.PREDICT) || settings.on(Settings.CORRECT)) typist.spot() else null
-        if (s == null) { v.bar = emptyList(); return }
+        val c = currentInputConnection
+        // The app is asked on the other thread, so that a slow app does not hold up the next key. Only where the next
+        // letter may be a capital must the answer be there first.
+        if (letter && !typist.shouts) capitals(false, false)
+        val now = if (late || letter && !typist.shouts) null else typist.glance(c).also { capitals(typist.capital(it), false) }
         work.execute {
             if (mine != turn) return@execute
-            val bar = typist.suggest(s); val rest = if (settings.on(Settings.INLINE)) typist.ending(s, bar) else null
-            main.post { if (mine == turn) { typist.remember(s, bar); v.bar = if (settings.on(Settings.PREDICT)) bar else emptyList(); if (rest != null && typist.atEnd()) { ending = s.typed to rest; placeGhost() } } }
+            val g = now ?: typist.glance(c)
+            val s = if (settings.on(Settings.PREDICT) || settings.on(Settings.CORRECT)) typist.spot(g) else null
+            val big = typist.capital(g)
+            if (now == null) main.post { if (mine == turn) { capitals(big, true); if (s == null) v.bar = emptyList() } }
+            if (s == null) { if (now != null) main.post { if (mine == turn) v.bar = emptyList() }; return@execute }
+            val bar = typist.suggest(s); val rest = if (settings.on(Settings.INLINE) && g?.end == true) typist.ending(s, bar) else null
+            main.post { if (mine == turn) { typist.remember(s, bar); v.bar = if (settings.on(Settings.PREDICT)) bar else emptyList(); if (rest != null) { ending = s.typed to rest; placeGhost() } } }
         }
     }
+    /** News of an earlier key can arrive after a tap on shift, and must not undo it. */
+    private fun capitals(on: Boolean, late: Boolean) { if (!late || on != capital) view?.autoShift(on); capital = on }
 
     // ---- From the keyboard ----
 
     override fun click(kind: Click) = sounds.play(kind)
-    override fun text(s: String) { dictation.stop(); typist.text(s); refresh() }
+    override fun text(s: String) { dictation.stop(); typist.text(s); refresh(letter = s.length == 1 && Typist.part(s[0])) }
     override fun space() { dictation.stop(); val e = ending; if (e == null || view?.ghostShown != true || !typist.accept(e.first, e.second)) typist.space(); refresh() }
     override fun enter() { dictation.stop(); typist.enter(); refresh() }
     private var erasing = false
@@ -278,6 +297,8 @@ class TwinService : InputMethodService(), Host {
     override fun dropClip(c: Clip?) { if (c == null) clips.clear() else clips.remove(c) }
     override fun recentEmoji() = settings.recent
     override fun resized() { view?.requestLayout() }
+    override fun size(share: Float, left: Float, right: Float) = settings.resize(share, left, right)
+    override fun standardSize() = settings.unsize()
     override fun language(lang: Lang) { dictation.stop(); settings.lang = lang; loadWords(lang); view?.let { it.setup(lang, it.field, it.globe, it.enter, it.hand) }; refresh() }
     override fun hand(side: Int) { settings.hand = side; view?.let { it.setup(it.lang, it.field, it.globe, it.enter, side) }; refresh() }
     override fun settings() { requestHideSelf(0); startActivity(Intent(this, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
@@ -301,6 +322,7 @@ class TwinService : InputMethodService(), Host {
 
     override fun hide() { dictation.stop(); requestHideSelf(0) }
     override fun selectAll() { dictation.stop(); typist.settle(); currentInputConnection?.performContextMenuAction(android.R.id.selectAll) }
+    override fun edit(what: Tool) { dictation.stop(); typist.edit(what); refresh(late = true) }
     override fun mic() {
         if (dictation.on) return dictation.stop()
         if (typist.settle()) refresh()
@@ -317,10 +339,10 @@ class TwinService : InputMethodService(), Host {
  * Space to leave under our own icons for buttons the system may draw there, in dp.
  * [caption] is the height of the button bar Android draws over keyboards, and [shown] tells if it is still there after we asked to hide it.
  */
-internal fun roomBelow(sdk: Int, caption: Float, shown: Boolean, tappable: Float, navigation: Float, buttons: Boolean = false) = when {
+internal fun roomBelow(sdk: Int, caption: Float, shown: Boolean, tappable: Float, navigation: Float, buttons: Boolean = false, guess: Float = 48f) = when {
     // The phone's own bar with back, home and recents. Android draws nothing more over the keyboard, so when an app hides the bar no room is needed.
     buttons -> maxOf(tappable, navigation)
     sdk >= 34 && caption > 0 && !shown -> tappable // Hidden. The gesture line alone needs no room.
     caption > 0 || tappable > 0 -> maxOf(caption, tappable, navigation)
-    else -> maxOf(48f, navigation) // The phone does not say, so its buttons may well be there.
+    else -> if (guess == 0f) 0f else maxOf(guess, navigation) // The phone does not say, so its buttons may well be there.
 }

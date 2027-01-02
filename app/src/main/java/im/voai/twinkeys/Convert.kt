@@ -237,3 +237,58 @@ class Chinese(data: ByteArray) : Engine {
         return out.values.toList()
     }
 }
+
+/** Vietnamese, typed the way phones and computers there do it: letters that are not needed for sounds add the marks. "tieengs" makes "tiếng". */
+object Telex {
+    private const val BASE = "aăâeêioôơuưy"
+    // For each vowel above: without a tone, and then with s, f, r, x and j.
+    private val TONES = "aáàảãạ ăắằẳẵặ âấầẩẫậ eéèẻẽẹ êếềểễệ iíìỉĩị oóòỏõọ ôốồổỗộ ơớờởỡợ uúùủũụ ưứừửữự yýỳỷỹỵ".split(' ')
+    private const val KEYS = "zsfrxj"
+    private fun part(c: Char): Pair<Char, Int>? { val l = c.lowercaseChar(); for ((i, t) in TONES.withIndex()) { val n = t.indexOf(l); if (n >= 0) return BASE[i] to n }; return null }
+    private fun like(c: Char, was: Char) = if (was.isUpperCase()) c.uppercaseChar() else c
+
+    /** The word [w] after the key [k]. Pressing a mark's key again takes the mark back. */
+    fun add(w: String, k: Char): String {
+        if (w.length > 12) return w + k
+        val s = StringBuilder(); var tone = 0
+        for (c in w) { val p = part(c); if (p == null) s.append(c) else { if (p.second > 0) tone = p.second; s.append(like(p.first, c)) } }
+        val key = k.lowercaseChar(); val low = s.toString().lowercase()
+        val vowels = low.indices.filter { low[it] in BASE }
+        // "qu" and "gi" count as consonants when a vowel follows.
+        val skip = if (vowels.size > 1 && (low.startsWith("qu") || low.startsWith("gi")) && vowels[0] == 1) 1 else 0
+        val run = vowels.drop(skip).let { v -> v.takeWhile { it - v[0] == v.indexOf(it) } }
+        // Vowels in two places: an English word or a name.
+        if (run.isEmpty() || run.size != vowels.size - skip) return if (key == 'd' && low == "d") like('đ', s[0]).toString() else if (key == 'd' && low == "đ") like('d', s[0]).toString() + k else if (key == 'w' && run.isEmpty() && low.isNotEmpty() && low.all { it in "bcdđghklmnpqrstvx" }) w + like('ư', k) else w + k
+        fun done() = place(s.toString(), run, tone)
+        val t = KEYS.indexOf(key)
+        if (t == 0) return if (tone == 0) w + k else { tone = 0; done() }
+        if (t > 0) return if (tone == t) { tone = 0; done() + k } else { tone = t; done() }
+        fun swap(from: String, to: String): Boolean { for (i in run.reversed()) { val n = from.indexOf(low[i]); if (n >= 0) { s[i] = like(to[n], s[i]); return true } }; return false }
+        when (key) {
+            'a', 'e', 'o' -> {
+                val hat = when (key) { 'a' -> 'â'; 'e' -> 'ê'; else -> 'ô' }
+                if (run.any { low[it] == hat }) { swap(hat.toString(), key.toString()); return done() + k }
+                if (run.any { low[it] == key || key == 'a' && low[it] == 'ă' || key == 'o' && low[it] == 'ơ' } && !(key == 'o' && low[run.last()] == 'a')) { swap(if (key == 'a') "aă" else if (key == 'o') "oơ" else "e", if (key == 'a') "ââ" else if (key == 'o') "ôô" else "ê"); return done() }
+            }
+            'w' -> {
+                val both = low.indexOf("uo").takeIf { it in run } ?: low.indexOf("ưo").takeIf { it in run } ?: -1
+                if (both >= 0) { s[both] = like('ư', s[both]); s[both + 1] = like('ơ', s[both + 1]); return done() }
+                if (low.contains("ươ")) { swap("ơ", "o"); val i = low.indexOf("ươ"); s[i] = like('u', s[i]); return done() + k }
+                if (run.any { low[it] in "ăơư" }) { swap("ăơư", "aou"); return done() + k }
+                if (swap(if (low[run.last()] in "aâ" && run.size > 1 && low[run.last() - 1] == 'o') "aâ" else if (run.any { low[it] == 'u' } && low[run.last()] in "ai") "u" else "aâoôu", if (low[run.last()] in "aâ" && run.size > 1 && low[run.last() - 1] == 'o') "ăă" else if (run.any { low[it] == 'u' } && low[run.last()] in "ai") "ư" else "ăăơơư")) return done()
+            }
+            'd' -> if (low[0] == 'd') { s[0] = like('đ', s[0]); return done() } else if (low[0] == 'đ') { s[0] = like('d', s[0]); return done() + k }
+        }
+        // A new letter can move the tone: toá, toán.
+        val next = s.toString() + k; val more = if (key in BASE && run.last() == s.length - 1) run + s.length else run
+        return if (key in BASE && more === run) w + k else place(next, more, tone)
+    }
+    /** Writes the [tone] on the vowel where it belongs. */
+    private fun place(s: String, run: List<Int>, tone: Int): String {
+        if (tone == 0) return s
+        val low = s.lowercase()
+        val at = run.lastOrNull { low[it] in "ăâêôơư" && !(low[it] == 'ư' && run.any { j -> low[j] == 'ơ' }) }
+            ?: if (run.size == 1) run[0] else if (run.size > 2) run[1] else if (run.last() < s.length - 1) run[1] else run[0]
+        return s.substring(0, at) + like(TONES[BASE.indexOf(low[at])][tone], s[at]) + s.substring(at + 1)
+    }
+}

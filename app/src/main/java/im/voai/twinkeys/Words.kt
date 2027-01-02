@@ -9,7 +9,7 @@ class Words(input: InputStream, private val lang: Lang) {
     private val low: Array<String>
     private val shown: Array<String>
     private val freq: IntArray
-    private val spot = HashMap<Char, Pair<Float, Float>>()
+    @Volatile private var spot: Map<Char, Pair<Float, Float>> = emptyMap()
 
     init {
         val a = ArrayList<String>(160_000); val b = ArrayList<String>(160_000); val f = ArrayList<Int>(160_000)
@@ -20,10 +20,18 @@ class Words(input: InputStream, private val lang: Lang) {
             }
         }
         low = a.toTypedArray(); shown = b.toTypedArray(); freq = f.toIntArray()
-        lang.rows.forEachIndexed { r, row ->
-            val shift = lang.start(r)
-            row.forEachIndexed { i, c -> spot[c] = Pair(i + shift, r.toFloat()) }
+        arrange(0)
+    }
+
+    /** Learns which keys are beside each other, for an answer of [Settings.ORDER]. */
+    fun arrange(order: Int) {
+        val o = lang.order(order); val spot = HashMap<Char, Pair<Float, Float>>()
+        o.rows.forEachIndexed { r, row ->
+            val shift = o.start(r)
+            row.forEachIndexed { i, c -> spot[c] = Pair(i + shift, r.toFloat()); lang.alts.getOrNull(r + lang.alts.size - 3)?.get(i)?.let { spot.putIfAbsent(it, Pair(i + shift, r.toFloat())) } }
         }
+        lang.top.forEachIndexed { i, c -> spot[c] = Pair(i + (lang.columns - lang.top.length) / 2f, -1f); if (lang.alts.size == 4) spot.putIfAbsent(lang.alts[0][i], Pair(i + (lang.columns - lang.top.length) / 2f, -1f)) }
+        this.spot = spot
     }
 
     private fun find(word: String): Int = low.binarySearch(word)
@@ -42,22 +50,36 @@ class Words(input: InputStream, private val lang: Lang) {
         }
         return best.map { shown[it] }
     }
+    /** Like [complete], for a beginning typed without its accents. */
+    fun loosely(prefix: String, count: Int): List<String> {
+        if (prefix.length < 3) return emptyList()
+        val p = String(CharArray(prefix.length) { plain(prefix[it]) })
+        return low.indices.filter { i -> freq[i] > 0 && low[i].length > p.length && p.indices.all { plain(low[i][it]) == p[it] } }.sortedByDescending { rank(it, prefix) }.take(count).map { shown[it] }
+    }
     /** How likely it is that [prefix] is just the beginning of [word]. */
     fun promise(word: String, prefix: String) = find(lang.down(word)).let { if (it < 0) 0 else rank(it, prefix) }
     fun weightOf(word: String) = find(word).let { if (it < 0) 0 else freq[it] }
     private fun rank(i: Int, prefix: String) = freq[i] - 4 * (low[i].length - prefix.length)
 
+    /** What to offer before anything is typed, when nothing better is known. */
+    val common: List<String> by lazy { freq.indices.sortedByDescending { freq[it] }.take(3).map { shown[it] } }
+
     val size get() = low.size
     fun key(i: Int) = low[i]
     fun weight(i: Int) = freq[i]
     fun shownAt(i: Int) = shown[i]
-    fun plain(c: Char) = when (c) {
-        'à', 'á', 'â', 'ä', 'ã', 'å', 'ą' -> 'a'; 'è', 'é', 'ê', 'ë', 'ę' -> 'e'; 'ì', 'í', 'î', 'ï', 'ı' -> 'i'
-        'ò', 'ó', 'ô', 'ö', 'õ' -> 'o'; 'ù', 'ú', 'û', 'ü' -> 'u'; 'ç', 'ć' -> 'c'; 'ñ', 'ń' -> 'n'
-        'ş', 'ś', 'ß' -> 's'; 'ğ' -> 'g'; 'ł' -> 'l'; 'ż', 'ź' -> 'z'; 'ÿ' -> 'y'; 'ё' -> 'е'; 'ъ' -> 'ь'
+    fun plain(c: Char) = if (c.code < PLAIN.size) PLAIN[c.code] else if (c.code in 0x1E00..0x1EFF) PLAIN_VI[c.code - 0x1E00] else when (c) {
         'ㅃ' -> 'ㅂ'; 'ㅉ' -> 'ㅈ'; 'ㄸ' -> 'ㄷ'; 'ㄲ' -> 'ㄱ'; 'ㅆ' -> 'ㅅ'; 'ㅒ' -> 'ㅐ'; 'ㅖ' -> 'ㅔ'
-        'أ', 'إ', 'آ' -> 'ا'; 'ة' -> 'ه'; 'ى', 'ئ' -> 'ي'; 'ؤ' -> 'و'
         else -> c
+    }
+    private companion object {
+        /** Letters without their accents. A table, because it is asked for every letter of every word. й and ї stay: they are letters of their own. */
+        fun bare(c: Char): Char = java.text.Normalizer.normalize(c.toString(), java.text.Normalizer.Form.NFD)[0]
+        val PLAIN = CharArray(0x700) { i -> val c = i.toChar(); if (i in 0xC0..0x24F || i in 0x370..0x3FF) bare(c) else c }.also { t ->
+            fun put(from: String, to: String) = from.forEachIndexed { i, c -> t[c.code] = to[i] }
+            put("ßđðłøæœıþħəɓɗƙƴŋς", "sddloaoithebdkynσ"); put("ёъґ", "еьг"); put("أإآةىئؤ", "اااهييو")
+        }
+        val PLAIN_VI = CharArray(0x100) { bare((0x1E00 + it).toChar()) }
     }
 
     /** The same letters, give or take their accents. */
@@ -168,7 +190,7 @@ object Suggest {
     fun ending(words: Words?, learned: Learned, lang: Lang, typed: String, bar: List<Suggestion>, refused: Set<String>): String? {
         if (words == null || lang.way != Way.WORDS) return null
         val low = lang.down(typed).replace('’', '\'')
-        if (low.length < 3 || low in refused || low.any { !it.isLetter() && it != '\'' } || learned.knows(low)) return null
+        if (low.length < 3 || low in refused || low.any { !Typist.part(it) || it.isDigit() } || learned.knows(low)) return null
         val fix = bar.firstOrNull { it.slot == Slot.FIX }?.text
         val word = fix ?: learned.starting(low).firstOrNull() ?: run {
             val some = words.complete(low, 6); val first = some.firstOrNull() ?: return null
@@ -190,7 +212,7 @@ object Suggest {
         Lang.EN to "I The I'm", Lang.AR to "أنا السلام هل", Lang.ID to "aku saya ini", Lang.MS to "saya aku ini", Lang.TL to "ako ang hindi",
         Lang.ES to "yo no que", Lang.PT to "eu não o", Lang.FR to "je c'est les", Lang.DE to "ich das die", Lang.IT to "io non il", Lang.NL to "ik het de",
         Lang.PL to "ja nie to", Lang.TR to "ben bu bir", Lang.RU to "я не это", Lang.KO to "나 오늘 네", Lang.JA to "私 今日 ありがとう はい お疲れ様です", Lang.JR to "私 今日 ありがとう はい お疲れ様です", Lang.ZH to "我 你 好的 在 谢谢", Lang.ZT to "我 你 好的 在 謝謝").mapValues { it.value.split(' ') }
-    fun first(lang: Lang) = starts[lang]!!
+    fun first(lang: Lang) = starts[lang] ?: emptyList()
     private val follow = mapOf(Lang.EN to mapOf(
         "i" to "am have don't", "i'm" to "not going so", "you" to "are can have", "how" to "are is do", "are" to "you the not", "thank" to "you God goodness",
         "the" to "first same best", "to" to "be the get", "of" to "the course a", "in" to "the a my", "on" to "the my a", "what" to "is are do", "good" to "morning night luck",
@@ -221,11 +243,12 @@ object Suggest {
     /** Suggestions for the word being typed, or for the next word when [typed] is empty. */
     fun bar(words: Words?, learned: Learned, lang: Lang, before: String, typed: String, capital: Boolean, correct: Boolean, refused: Set<String>): List<Suggestion> {
         if (typed.isEmpty()) {
-            val list = (learned.after(before) + (follow[lang]?.get(lang.down(before))?.split(' ') ?: emptyList()) + starts[lang]!!).distinctBy { lang.down(it) }.take(3)
+            val list = (learned.after(before) + (follow[lang]?.get(lang.down(before))?.split(' ') ?: emptyList()) + (starts[lang] ?: words?.common ?: emptyList())).distinctBy { lang.down(it) }.take(3)
             return list.map { w -> Suggestion(if (capital) lang.title(w) else if (w == "The") "the" else w, Slot.PLAIN) }
         }
-        words ?: return emptyList()
         val low = lang.down(typed).replace('’', '\'')
+        // No list for this language, or not yet. What was learned still helps.
+        words ?: return learned.starting(low).take(2).let { l -> if (l.isEmpty()) l.map { Suggestion(it, Slot.PLAIN) } else listOf(Suggestion(typed, Slot.PLAIN)) + l.map { Suggestion(case(it, typed, lang), Slot.PLAIN) } }
         if (lang.way == Way.HANGUL) {
             // Korean words take so many endings that an unknown one is rarely wrong. So nothing is corrected.
             val more = (learned.starting(low).take(1) + words.complete(low, 4)).distinct().filter { it != typed }.take(2)
@@ -241,7 +264,7 @@ object Suggest {
         val known = shown != null || learned.knows(low)
         val exact = if (shown != null) case(shown, typed, lang) else typed
         var fix: String? = if (shown != null && exact != typed.replace('’', '\'')) exact else null
-        val more = (learned.starting(low).take(1) + words.complete(low, 4)).map { case(it, typed, lang) }
+        val more = (learned.starting(low).take(1) + words.complete(low, 4)).ifEmpty { if (lang.cased && !lang.fixes) words.loosely(low, 2) else emptyList() }.map { case(it, typed, lang) }
         val fixes = if (known && more.size >= 2) emptyList() else words.fixes(low, 4)
         // Half of a long word looks like a typo of a short one.
         val half = !known && low.length >= 4 && more.isNotEmpty() && words.promise(more[0], low) > (fixes.firstOrNull()?.score ?: 0f)
