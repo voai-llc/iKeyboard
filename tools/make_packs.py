@@ -38,7 +38,7 @@ def mend(lang, w):
     if w in ("ക്ക്", "റെ", "ക്കു"): return ""
     return w
 english = {l.split("\t")[0].lower() for l in open(f"{assets}/en.txt", encoding="utf8")}
-for lang in "af bg bn br bs ca eo et eu fa gl hi hu hy is kk mk ml si sk sq ta te th uk ur vi".split():
+for lang in "af bg bn br bs ca eo et eu fa gl hi hu hy is kk mk ml si sk sq ta te uk ur vi".split():
     d = {}; count = collections.Counter(); ok = re.compile(f"{own(lang)}+(?:['-]{own(lang)}+)*")
     for l in open(f"{src}/{lang}.txt", encoding="utf8"):
         p = l.rsplit(" ", 1)

@@ -17,8 +17,8 @@ android {
         applicationId = "im.voai.twinkeys"
         minSdk = 30
         targetSdk = 36
-        versionCode = 25
-        versionName = "1.16.2"
+        versionCode = 26
+        versionName = "1.17"
     }
     if (signingFile.exists()) {
         val key = Properties().apply { signingFile.inputStream().use { load(it) } }

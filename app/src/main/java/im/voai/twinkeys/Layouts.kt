@@ -11,6 +11,8 @@ class Key(
 ) {
     val cx get() = x + w / 2
     val cy get() = y + h / 2
+    /** Several letters on one key, as in Thai with 24 keys. */
+    val grouped get() = kind == Kind.CHAR && text.length > 1
 }
 
 /** All sizes in points of a 393 pt wide iPhone, measured from the pictures in Apple's iOS 27 guide. [tall] stretches the heights only.
@@ -97,11 +99,11 @@ object Layouts {
 
     private fun marks(l: Lang) = when {
         l.script.own -> listOf(l.digits, "-/:؛()$&@\""); l.rtl && l != Lang.HE -> listOf(numbers[0], "-/:؛()$&@\""); l == Lang.HE -> listOf(numbers[0], "-/:;()₪&@\"")
-        l == Lang.KO -> listOf(numbers[0], "-/:;()₩&@\""); l.japanese -> listOf(numbers[0], "-/:@（）「」¥&"); l.converts -> listOf(numbers[0], "-/：；（）¥@“”"); else -> numbers
+        l == Lang.KO -> listOf(numbers[0], "-/:;()₩&@\""); l.japanese -> listOf(numbers[0], "-/:@（）「」¥&"); l == Lang.ZB -> listOf(numbers[0], "-/：；（）$@「」"); l.way == Way.PINYIN -> listOf(numbers[0], "-/：；（）¥@“”"); else -> numbers
     }
-    private fun stops(l: Lang) = if (l.rtl && l != Lang.HE) ".،؟!'" else if (l.script.danda) "।.,?!" else if (l == Lang.EL) ".,;!'" else if (l.japanese) "。、？！・" else if (l.converts) "。，、？！" else ".,?!'"
+    private fun stops(l: Lang) = if (l.rtl && l != Lang.HE) ".،؟!'" else if (l.script.danda) "।.,?!" else if (l == Lang.EL) ".,;!'" else if (l.japanese) "。、？！・" else if (l.chinese) "。，、？！" else ".,?!'"
     private fun stop(l: Lang) = stops(l)[0].toString()
-    private fun comma(l: Lang) = if (l.rtl && l != Lang.HE) "،" else if (l.japanese) "、" else if (l.converts) "，" else ","
+    private fun comma(l: Lang) = if (l.rtl && l != Lang.HE) "،" else if (l.japanese) "、" else if (l.chinese) "，" else ","
 
     fun build(layer: Layer, lang: Lang, field: Field, globe: Boolean, m: Metrics, mic: Boolean = true, close: Boolean = true, signs: Int = 0, dots: Boolean = false,
               style: Int = 0, comma: Boolean = false, hints: Boolean = false, switcher: Boolean = false, under: List<Tool> = emptyList(), more: Boolean = false, hidden: Set<Kind> = emptySet(), order: Int = 0): Board {
@@ -165,6 +167,16 @@ object Layouts {
             put(Kind.DELETE, "", 0, 4f, 1f, u); put(Kind.SPACE, "", 1, 4f, 1f, u)
             keys += Key(Kind.RETURN, "", m.side + 4 * u, m.rowsTop + 2 * m.pitchY, u - m.gapX, m.pitchY + m.keyH, 2, span = 2)
             icons()
+            return Board(keys, m)
+        }
+
+        if (layer == Layer.LETTERS && lang == Lang.TH24) {
+            val u = unit(6)
+            Thai24.groups.forEachIndexed { i, g -> put(Kind.CHAR, g, i / 6 - 1, (i % 6).toFloat(), 1f, u) }
+            // Two lines of letters need more room, and keys this wide need smaller gaps.
+            for (i in keys.indices) keys[i] = keys[i].let { Key(it.kind, it.text, it.x, it.y - m.gapY / 4, it.w, it.h + m.gapY / 2, it.row) }
+            put(Kind.LAYER, MODES[signs], 3, 0f, 1f, u, Layer.NUMBERS); put(Kind.EMOJI, "", 3, 1f, 1f, u); put(Kind.SPACE, "", 3, 2f, 2f, u)
+            put(Kind.DELETE, "", 3, 4f, 1f, u); put(Kind.RETURN, "", 3, 5f, 1f, u); icons()
             return Board(keys, m)
         }
 

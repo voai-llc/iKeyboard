@@ -69,11 +69,20 @@ class TwinService : InputMethodService(), Host {
     private fun loadWords(lang: Lang) {
         typist.settle(); typist.forget()
         typist.lang = lang; typist.words = lists[lang]; typist.learned = learnedFor(lang)
+        if (lang == Lang.TH24) {
+            // The same words as in Thai.
+            typist.words = lists[Lang.TH]; typist.engine = typist.words?.let(::Thai24)
+            if (typist.words == null) work.execute {
+                val w = Words(Packs.open(this, lang), Lang.TH)
+                main.post { lists[Lang.TH] = w; if (typist.lang == lang) { typist.words = w; typist.engine = Thai24(w); typist.forget(); refresh(late = true) } }
+            }
+            return
+        }
         if (lang.converts) {
             val name = if (lang.japanese) "ja.bin" else "${lang.code}.bin"
             typist.engine = engine?.takeIf { it.first == name }?.second
             if (typist.engine == null) work.execute {
-                val e = assets.open(name).readBytes().let { if (lang.japanese) Japanese(it) else Chinese(it) }
+                val e = assets.open(name).readBytes().let { if (lang.japanese) Japanese(it) else if (lang == Lang.ZB) Zhuyin(it) else Chinese(it) }
                 main.post { engine = name to e; if (typist.lang == lang) { typist.engine = e; typist.forget(); refresh(late = true) } }
             }
             return
@@ -150,7 +159,6 @@ class TwinService : InputMethodService(), Host {
         window.window?.insetsController?.hide(WindowInsets.Type.captionBar())
         clips.look()
         typist.start(info); val lang = langFor(info); loadWords(lang)
-        v.slide = settings.on(Settings.SLIDE) && typist.wordy
         v.langs = settings.langs
         v.setup(lang, fieldOf(info.inputType), v.langs.size > 1, typist.enterKind(), settings.hand)
         val offer = clips.fresh
@@ -238,12 +246,13 @@ class TwinService : InputMethodService(), Host {
     private fun refresh(late: Boolean = false, letter: Boolean = false) {
         val v = view ?: return
         if (work.isShutdown) return
+        v.slide = settings.on(Settings.SLIDE) && if (typist.lang == Lang.TH24) typist.guesses else typist.wordy
         if (!late) v.offer = null
         val mine = ++turn
         ending = null; if (!late) cursorAt = -2; placeGhost()
         if (typist.lang.converts) {
             capitals(false, late); v.bar = emptyList(); val raw = typist.raw
-            if (raw.isEmpty() && !settings.on(Settings.PREDICT)) { v.offerWays(emptyList(), -1, false); return }
+            if (raw.isEmpty() && (!settings.on(Settings.PREDICT) || typist.lang == Lang.TH24 && !typist.guesses)) { v.offerWays(emptyList(), -1, false); return }
             val done = typist.ready()
             if (done != null) { v.offerWays(done.map { it.text }, typist.at, raw.isNotEmpty()); return }
             val ask = typist.asking()
@@ -287,11 +296,9 @@ class TwinService : InputMethodService(), Host {
     override fun suggestion(index: Int) { if (typist.lang.converts) { view?.picks?.items?.getOrNull(index)?.let { t -> typist.ways().firstOrNull { it.text == t }?.let { c -> dictation.stop(); typist.take(c); refresh() } }; return }; view?.bar?.getOrNull(index)?.let { typist.pick(it); refresh() } }
     override fun emoji(s: String) { view?.offer = null; typist.emoji(s); if (typist.lang.converts) refresh(); settings.recent = (listOf(s) + settings.recent).distinct().take(30) }
     override fun drawn(line: List<FloatArray>, keys: Map<Char, FloatArray>, key: Float) {
-        val w = typist.words ?: return
         val v = view ?: return
         dictation.stop()
-        val guesses = Swipe.guess(w, line, keys, key, 4)
-        if (guesses.isNotEmpty()) { typist.draw(guesses, v.shift); refresh() }
+        typist.draw(line, keys, key, v.shift); refresh()
     }
     override fun clips() = clips.list()
     override fun paste(c: Clip) { dictation.stop(); clips.used(); typist.emoji(c.text); refresh() }

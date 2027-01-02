@@ -221,7 +221,7 @@ class SetupActivity : Page() {
         group("CORRECTIONS", "Auto-Correction fixes whole words in English. In other languages it only adds missing accents.") {
             switch("Auto-Correction", Settings.CORRECT); switch("Auto-Capitalization", Settings.CAPS); switch("“.” Shortcut", Settings.PERIOD, "Tap space twice for a period"); switch("Smart Punctuation", Settings.SMART, "Curly quotes and long dashes")
         }
-        group("OTHER WAYS TO TYPE", "Sliding is for languages with an alphabet, so not for Korean, Japanese, Chinese, Vietnamese, Thai or the languages of India.") {
+        group("OTHER WAYS TO TYPE", "Sliding is for languages with an alphabet, so not for Korean, Japanese, Chinese, Vietnamese or the languages of India.") {
             switch("Slide to Type", Settings.SLIDE, "Draw a line through the letters of a word")
             val mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             row("Dictation", if (mic) "Allowed" else "Allow", !mic, "Needs the microphone") { if (!mic) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1) }
@@ -263,7 +263,7 @@ class SetupActivity : Page() {
                     .setNegativeButton("Cancel", null).setPositiveButton("Reset") { _, _ -> filesDir.listFiles { f -> f.name.startsWith("learned") }?.forEach { it.delete() }; settings.store.edit().putInt("forget", settings.store.getInt("forget", 0) + 1).apply() }.show()
             }
             row("Licenses", "", false) {
-                AlertDialog.Builder(this@SetupActivity).setTitle("Licenses").setMessage(LICENSES + "\n\n" + assets.open("inter_license.txt").bufferedReader().readText() + "\n\n" + assets.open("mozc_license.txt").bufferedReader().readText()).setPositiveButton("OK", null).show()
+                AlertDialog.Builder(this@SetupActivity).setTitle("Licenses").setMessage(LICENSES + "\n\n" + assets.open("inter_license.txt").bufferedReader().readText() + "\n\n" + assets.open("mozc_license.txt").bufferedReader().readText() + "\n\n" + assets.open("mcbopomofo_license.txt").bufferedReader().readText()).setPositiveButton("OK", null).show()
             }
         }
     }
@@ -377,6 +377,6 @@ class SetupActivity : Page() {
             val t = words(title); val all = t + words(more); val whole = q.joinToString(""); val name = t.joinToString("")
             return if (name.startsWith(whole)) 0 else if (q.all { w -> t.any { it.startsWith(w) } } || whole.length > 3 && whole in name) 1 else if (q.all { w -> all.any { it.startsWith(w) } }) 2 else null
         }
-        const val LICENSES = "English, Spanish, Portuguese, French, German, Italian, Dutch, Polish, Turkish, Russian, Croatian, Czech, Danish, Finnish, Greek, Hebrew, Latvian, Lithuanian, Norwegian, Romanian, Serbian, Slovenian and Swedish word lists: Android Open Source Project, Apache License 2.0, changed.\n\nAll other word lists, except Japanese and Chinese: FrequencyWords by Hermit Dave (github.com/hermitdave/FrequencyWords), from OpenSubtitles, CC BY-SA 4.0, changed. The changed lists are under the same license.\n\nJapanese dictionary: Mozc by Google Inc. and others (github.com/google/mozc), changed. Its licenses are below.\n\nChinese dictionaries: Android Open Source Project (PinyinIME), Apache License 2.0, changed. Traditional Chinese made with OpenCC by BYVoid (github.com/BYVoid/OpenCC), Apache License 2.0.\n\nEmoji names: Unicode, Inc., Unicode License v3 (unicode.org/license.txt).\n\nLiquid glass effect: Backdrop by Kyant (github.com/Kyant0/AndroidLiquidGlass), Apache License 2.0. Jetpack Compose: Android Open Source Project, Apache License 2.0.\n\niKeyboard is not made by or connected with Apple.\n\nInter Tight font:"
+        const val LICENSES = "English, Spanish, Portuguese, French, German, Italian, Dutch, Polish, Turkish, Russian, Croatian, Czech, Danish, Finnish, Greek, Hebrew, Latvian, Lithuanian, Norwegian, Romanian, Serbian, Slovenian and Swedish word lists: Android Open Source Project, Apache License 2.0, changed.\n\nAll other word lists, except Japanese and Chinese: FrequencyWords by Hermit Dave (github.com/hermitdave/FrequencyWords), from OpenSubtitles, CC BY-SA 4.0, changed. The changed lists are under the same license.\n\nJapanese dictionary: Mozc by Google Inc. and others (github.com/google/mozc), changed. Its licenses are below.\n\nZhuyin dictionary: McBopomofo by Mengjuei Hsieh and others (github.com/openvanilla/McBopomofo), changed. MIT License, below.\n\nChinese Pinyin dictionaries: Android Open Source Project (PinyinIME), Apache License 2.0, changed. Traditional Chinese made with OpenCC by BYVoid (github.com/BYVoid/OpenCC), Apache License 2.0.\n\nEmoji names: Unicode, Inc., Unicode License v3 (unicode.org/license.txt).\n\nLiquid glass effect: Backdrop by Kyant (github.com/Kyant0/AndroidLiquidGlass), Apache License 2.0. Jetpack Compose: Android Open Source Project, Apache License 2.0.\n\niKeyboard is not made by or connected with Apple.\n\nInter Tight font:"
     }
 }

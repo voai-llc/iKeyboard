@@ -4,11 +4,16 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.speech.RecognitionListener
+import android.speech.RecognitionSupport
+import android.speech.RecognitionSupportCallback
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.view.inputmethod.InputConnection
+import java.util.Locale
 
 /** Speech to text through the phone's own speech service. */
 class Dictation(private val context: Context, private val connection: () -> InputConnection?, private val changed: (Boolean, String?) -> Unit) {
@@ -38,11 +43,25 @@ class Dictation(private val context: Context, private val connection: () -> Inpu
             override fun onEndOfSpeech() {}
             override fun onEvent(t: Int, b: Bundle?) {}
         })
-        space = if (lang.converts) false else connection()?.getTextBeforeCursor(1, 0)?.lastOrNull()?.let { !it.isWhitespace() } ?: false
-        r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        space = if (lang.converts || lang.joined) false else connection()?.getTextBeforeCursor(1, 0)?.lastOrNull()?.let { !it.isWhitespace() } ?: false
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang.speech).putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang.speech).putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         changed(true, null)
+        if (!lang.thai || Build.VERSION.SDK_INT < 33) { r.startListening(intent); return }
+        var started = false
+        fun listen(offline: Boolean) {
+            if (started || recognizer !== r) return
+            started = true
+            if (offline) intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            r.startListening(intent)
+        }
+        // Some speech services never answer this question.
+        Handler(context.mainLooper).postDelayed({ listen(false) }, 500)
+        r.checkRecognitionSupport(intent, context.mainExecutor, object : RecognitionSupportCallback {
+            override fun onSupportResult(support: RecognitionSupport) = listen(support.installedOnDeviceLanguages.any { Locale.forLanguageTag(it.replace('_', '-')).language == "th" })
+            override fun onError(error: Int) = listen(false)
+        })
     }
     private var space = false
     private fun gap() = if (space) " " else ""

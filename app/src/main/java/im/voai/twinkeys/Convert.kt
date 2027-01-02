@@ -189,15 +189,15 @@ class Japanese(data: ByteArray) : Engine {
 }
 
 /** Pinyin to Chinese characters, with the words of Android's own Pinyin keyboard. Whole syllables, or only how they begin. */
-class Chinese(data: ByteArray) : Engine {
+open class Chinese(data: ByteArray) : Engine {
     private val b = ByteBuffer.wrap(data)
     private val words = b.int; private val total = b.int
-    private val syllables = String(b.small(b.int)).split(' ')
+    protected val syllables = String(b.small(b.int)).split(' ')
     private val at = IntArray(words + 1); private val syl: ShortArray; private val cost: ShortArray; private val text: CharArray
     init { val a = b.small(words); for (i in 0 until words) at[i + 1] = at[i] + a[i]; syl = b.shorts(total); cost = b.shorts(words); text = b.chars(total) }
 
-    private class Step(val id: Int, val to: Int, val extra: Int)
-    private fun steps(raw: String, from: Int): List<Step> {
+    protected class Step(val id: Int, val to: Int, val extra: Int)
+    protected open fun steps(raw: String, from: Int): List<Step> {
         var i = from; while (i < raw.length && raw[i] == '\'') i++
         if (i == raw.length) return emptyList()
         val out = ArrayList<Step>()
@@ -235,6 +235,27 @@ class Chinese(data: ByteArray) : Engine {
         net.rows(3).forEach { if (it.isNotEmpty()) out[it] = Cand(it, n) }
         net.starts[0].filter { it.cost < 20000 && it.text.isNotEmpty() }.sortedWith(compareBy({ -it.to }, { it.cost })).take(300).forEach { if (it.text !in out) out[it.text] = Cand(it.text, it.to) }
         return out.values.toList()
+    }
+}
+
+/** Traditional Chinese by the signs of Zhuyin (Bopomofo). tools/make_zhuyin.py writes the file. Tones can be left out, and the first has no sign. */
+class Zhuyin(data: ByteArray) : Chinese(data) {
+    companion object { val LETTERS = 'ㄅ'..'ㄩ'; const val TONES = "ˇˋˊ˙" }
+    private val plain = syllables.map { it.trimEnd { c -> c in TONES } }
+    override fun steps(raw: String, from: Int): List<Step> {
+        val out = ArrayList<Step>()
+        plain.forEachIndexed { id, s ->
+            if (s.isEmpty() || s[0] != raw[from]) return@forEachIndexed
+            var n = 1; while (n < s.length && from + n < raw.length && s[n] == raw[from + n]) n++
+            val to = from + n; val next = raw.getOrNull(to)
+            if (n == s.length) {
+                if (next == null || next !in TONES) out += Step(id, to, 0) else if (syllables[id].last() == next) out += Step(id, to + 1, 0)
+            }
+            else if (next == null) out += Step(id, to, if (n == 1) 1200 else 600)
+            // ㄋㄏ for 你好, where another syllable starts right after the first sign.
+            if (s.length > 1 && s[0] <= 'ㄙ' && raw.getOrNull(from + 1)?.let { it <= 'ㄙ' && it in LETTERS } == true) out += Step(id, from + 1, 2200)
+        }
+        return out
     }
 }
 

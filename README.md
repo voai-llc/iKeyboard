@@ -31,11 +31,11 @@ Then open iKeyboard and follow the two steps.
 
 ## Languages
 
-There are 104 keyboards to choose from, with search. Your phone's own language is on from the start.
+There are 106 keyboards to choose from, with search. Your phone's own language is on from the start.
 
-In the app, with word suggestions: English, Arabic, Indonesian, Malay, Filipino, Spanish, Portuguese (Brazil), French, German, Italian, Dutch, Polish, Turkish, Russian, Korean, Japanese (Kana), Japanese (Romaji), Chinese (Simplified), Chinese (Traditional).
+In the app, with word suggestions: English, Arabic, Indonesian, Malay, Filipino, Spanish, Portuguese (Brazil), French, German, Italian, Dutch, Polish, Turkish, Russian, Thai, Thai (24 Keys), Korean, Japanese (Kana), Japanese (Romaji), Chinese (Simplified), Chinese (Traditional), Chinese (Zhuyin).
 
-With word suggestions to download (7 to 500 KB each, once, then they work offline): Afrikaans, Albanian, Armenian, Basque, Bengali, Bosnian, Breton, Bulgarian, Catalan, Croatian, Czech, Danish, Esperanto, Estonian, Finnish, Galician, Greek, Hebrew, Hindi, Hungarian, Icelandic, Kazakh, Latvian, Lithuanian, Macedonian, Malayalam, Norwegian, Persian, Portuguese (Portugal), Romanian, Serbian, Sinhala, Slovak, Slovenian, Swedish, Tamil, Telugu, Thai, Ukrainian, Urdu, Vietnamese.
+With word suggestions to download (7 to 500 KB each, once, then they work offline): Afrikaans, Albanian, Armenian, Basque, Bengali, Bosnian, Breton, Bulgarian, Catalan, Croatian, Czech, Danish, Esperanto, Estonian, Finnish, Galician, Greek, Hebrew, Hindi, Hungarian, Icelandic, Kazakh, Latvian, Lithuanian, Macedonian, Malayalam, Norwegian, Persian, Portuguese (Portugal), Romanian, Serbian, Sinhala, Slovak, Slovenian, Swedish, Tamil, Telugu, Ukrainian, Urdu, Vietnamese.
 
 Without word suggestions so far. The keyboard learns the words you type: Assamese, Azerbaijani, Belarusian, Cebuano, Faroese, Frisian, Georgian, Gujarati, Haitian Creole, Hausa, Hawaiian, Igbo, Irish, Javanese, Kannada, Khmer, Kurdish (Kurmanji), Kurdish (Sorani), Kyrgyz, Lao, Latin, Luxembourgish, Malagasy, Maltese, Māori, Marathi, Mongolian, Nepali, Odia, Pashto, Punjabi, Samoan, Scottish Gaelic, Somali, Sundanese, Swahili, Tajik, Tatar, Turkmen, Uzbek, Welsh, Xhosa, Yoruba, Zulu.
 
@@ -46,13 +46,17 @@ Most of the new layouts were not checked by people who type in these languages e
 - Korean: the letters join into blocks as you type
 - Japanese: the iPhone's kana keyboard (slide from あ for い, う, え and お) or Romaji, with kanji
 - Vietnamese: Telex (`tieengs` for tiếng)
+- Thai: Kedmanee, or **24 Keys** with bigger keys: tap once per letter and watch the suggestions, or hold a key for an exact letter. **รับคำเสนอ** keeps the word, **วรรค** adds a space. By [tinywifi](https://github.com/tinywifi)
 - Chinese: Pinyin, Simplified or Traditional. First letters are enough for common words: `nh` for 你好
+- Chinese, Zhuyin (注音, Bopomofo): Traditional Chinese on the Dachen layout. Tones can be left out, and `ㄋㄏ` is enough for 你好
 
 ![The Korean, Japanese and Chinese keyboards](docs/korean-japanese-chinese.png)
 
+![The Thai, Thai 24 Keys and Zhuyin keyboards](docs/thai-zhuyin.png)
+
 Add them in the app under Languages. Tap the globe for the next one, or hold it to choose.
 Whole words are corrected in English only; the others get missing accents.
-Sliding to type does not work in Korean, Japanese, Chinese, Vietnamese, Thai, Lao, Khmer and the languages of India.
+Sliding to type does not work in Korean, Japanese, Chinese, Vietnamese, Lao, Khmer and the languages of India.
 
 To add a language, add a line to `Lang` in `Languages.kt`. `tools/make_packs.py` makes the word lists to download, which are in the branch `languages`.
 

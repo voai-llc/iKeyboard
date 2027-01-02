@@ -4,7 +4,7 @@ import java.text.Normalizer
 import java.util.Locale
 
 /** How a language is typed: letters that are the text, Korean blocks, sounds that are then converted, or Vietnamese, where some letters add marks to the word. */
-enum class Way { WORDS, HANGUL, KANA, ROMAJI, PINYIN, TELEX }
+enum class Way { WORDS, HANGUL, KANA, ROMAJI, PINYIN, TELEX, THAI24, ZHUYIN }
 
 /** [abc] is on the key that goes back to the letters. [zero]: the script has digits of its own. [own]: they are on the keys, and not only offered when a digit is held. */
 enum class Script(val abc: String, val cased: Boolean = false, val zero: Char? = null, val own: Boolean = false, val rtl: Boolean = false, val danda: Boolean = false) {
@@ -59,6 +59,7 @@ enum class Lang(val code: String, val english: String, val title: String, rows: 
     JR("ja-latn", "Japanese, Romaji", "日本語ローマ字", "qwertyuiop asdfghjklー zxcvbnm", way = Way.ROMAJI, script = Script.ASIAN, mark = "ローマ字", speech = "ja-JP"),
     ZH("zh", "Chinese, Simplified", "简体中文", QWERTY, way = Way.PINYIN, script = Script.ASIAN, mark = "拼音", speech = "zh-CN"),
     ZT("zh-hant", "Chinese, Traditional", "繁體中文", QWERTY, way = Way.PINYIN, script = Script.ASIAN, mark = "拼音", speech = "zh-TW"),
+    ZB("zh-bopo", "Chinese, Zhuyin", "注音", "ㄅㄉˇˋㄓˊ˙ㄚㄞㄢㄦ ㄆㄊㄍㄐㄔㄗㄧㄛㄟㄣ ㄇㄋㄎㄑㄕㄘㄨㄜㄠㄤ ㄈㄌㄏㄒㄖㄙㄩㄝㄡㄥ", way = Way.ZHUYIN, script = Script.ASIAN, mark = "注音", speech = "zh-TW"),
 
     AF("af", "Afrikaans", "Afrikaans", QWERTY, "êëéèïîôöûáü"),
     SQ("sq", "Albanian", "Shqip", QWERTY, "çë"),
@@ -135,7 +136,8 @@ enum class Lang(val code: String, val english: String, val title: String, rows: 
     TA("ta", "Tamil", "தமிழ்", "ௌைாீூஹஙனணஜஞ ோே்ிுபரகதசட ெொமநவலஸயழ", alt = "ஔஐஆஈஊஃஙனணஶஞ ஓஏஅஇஉபறகதசட எஒமநவளஷயழ", script = Script.TAMIL, mark = "த", speech = "ta-IN"),
     TT("tt", "Tatar", "Татарча", "әөүҗңһ $RUSSIAN", "ёъ", script = Script.CYRILLIC),
     TE("te", "Telugu", "తెలుగు", "ౌైాీూబహగదజడృ ోే్ిుపరకతచటొ ెంమనవలసయ", alt = "ఔఐఆఈఊభఙఘధఝఢఋ ఓఏఅఇఉఫఱఖథఛఠఒ ఎఁణఃఞళశష", script = Script.TELUGU, mark = "తె", speech = "te-IN"),
-    TH("th", "Thai", "ไทย", "ๅภถุึคตจขช ๆไำพะัีรนยบล ฟหกดเ้่าสวงฃ ผปแอิืทมใฝ", alt = "๑๓๔ู฿๕๖๗๘๙ ๐๒ฎฑธํ๊ณฯญฐ, ฤฆฏโฌ็๋ษศซ.ฅ ()ฉฮฺ์?ฒฬฦ", script = Script.THAI, joined = true, mark = "ไทย", speech = "th-TH"),
+    TH("th", "Thai", "ไทย", "ๅ/-ภถุึคตจขช ๆไำพะัีรนยบล ฟหกดเ้่าสวงฃ ผปแอิืทมใฝ", alt = "+๑๒๓๔ู฿๕๖๗๘๙ ๐\"ฎฑธํ๊ณฯญฐ, ฤฆฏโฌ็๋ษศซ.ฅ ()ฉฮฺ์?ฒฬฦ", script = Script.THAI, joined = true, mark = "ไทย", speech = "th-TH"),
+    TH24("th-x-24", "Thai, 24 Keys", "ไทย 24 ปุ่ม", "abcdef ghijkl mnopqr stuvwx", way = Way.THAI24, script = Script.THAI, joined = true, mark = "วรรค", speech = "th-TH"),
     TK("tk", "Turkmen", "Türkmençe", QWERTY, "äçöüşžňý"),
     UK("uk", "Ukrainian", "Українська", "йцукенгшщзхї фівапролджєґ ячсмитьбю'", script = Script.CYRILLIC, speech = "uk-UA"),
     UR("ur", "Urdu", "اردو", "قوعرتےءیہپ اسدفگحجکل زشچطبنم", alt = "ْؤّڑٹۓئِۃُ آصڈًغھضخٰ ذژثظٔںَ", script = Script.URDU, mark = "اُ", speech = "ur-PK"),
@@ -160,9 +162,10 @@ enum class Lang(val code: String, val english: String, val title: String, rows: 
     /** Has capitals. */
     val cased = alt.isEmpty() && script.cased
     /** Has something behind shift. */
-    val shifts = cased || alt.isNotEmpty() || script == Script.ASIAN
+    val shifts = cased || alt.isNotEmpty() || script == Script.ASIAN && way != Way.ZHUYIN
     /** Words can be drawn over the letters: every letter of a word must be on the first page. */
-    val draws = way == Way.WORDS && alt.isEmpty()
+    val draws get() = way == Way.WORDS && alts.isEmpty() || thai
+    val thai get() = this == TH || this == TH24
 
     // Turkish has its own pairs: i and İ, ı and I.
     fun up(s: String) = if (way == Way.HANGUL) swap(s, "ㅂㅈㄷㄱㅅㅐㅔ", "ㅃㅉㄸㄲㅆㅒㅖ") else if (plain.isNotEmpty()) swap(s, plain, shifted) else if (cased || script == Script.ASIAN) s.uppercase(locale) else s
@@ -172,10 +175,13 @@ enum class Lang(val code: String, val english: String, val title: String, rows: 
         // The same letter can be written in two ways in the scripts of India.
         else if (Normalizer.isNormalized(s, Normalizer.Form.NFC)) s else Normalizer.normalize(s, Normalizer.Form.NFC)
     /** Typed by sound, with the ways to write it above the keys. */
-    val converts get() = way == Way.KANA || way == Way.ROMAJI || way == Way.PINYIN
+    val converts get() = way == Way.KANA || way == Way.ROMAJI || chinese || way == Way.THAI24
+    val chinese get() = way == Way.PINYIN || way == Way.ZHUYIN
+    /** Chinese as in Taiwan. */
+    val taiwan get() = this == ZT || this == ZB
     val japanese get() = way == Way.KANA || way == Way.ROMAJI
     /** On the key that goes back to the letters. */
-    val back get() = when (way) { Way.HANGUL -> "가나다"; Way.KANA, Way.ROMAJI -> "あいう"; Way.PINYIN -> "拼音"; else -> script.abc }
+    val back get() = when (way) { Way.HANGUL -> "가나다"; Way.KANA, Way.ROMAJI -> "あいう"; Way.PINYIN -> "拼音"; Way.ZHUYIN -> "注音"; else -> script.abc }
     /** The digits on the keys. */
     val digits get() = if (script.own) native else "1234567890"
     val native get() = script.zero?.let { z -> String(CharArray(10) { z + (it + 1) % 10 }) } ?: ""
@@ -186,15 +192,16 @@ enum class Lang(val code: String, val english: String, val title: String, rows: 
     val columns get() = usual.columns
     fun start(r: Int) = usual.start(r)
     /** The file with its words, in the app or to download. Japanese has one for both ways to type it. */
-    val file get() = if (japanese) "ja.bin" else if (converts) "$code.bin" else "$code.txt"
+    val file get() = if (thai) "th.txt" else if (japanese) "ja.bin" else if (converts) "$code.bin" else "$code.txt"
 
     companion object {
         private val OLD = mapOf("in" to "id", "fil" to "tl", "iw" to "he", "no" to "nb", "nn" to "nb", "sh" to "sr", "ji" to "yi")
         /** The languages the phone itself is set to. Some have older or other names there, such as "in" for Indonesian. */
-        fun of(tags: List<String>) = tags.mapNotNull { t ->
+        fun of(tags: List<String>) = tags.flatMap { t ->
             val l = t.substringBefore('-').let { OLD[it] ?: it }; val parts = t.split('-').drop(1)
             val c = if (l == "zh" && parts.any { it in setOf("Hant", "TW", "HK", "MO") }) "zh-hant" else if (l == "pt" && parts.isNotEmpty() && "BR" !in parts) "pt-pt" else l
-            entries.firstOrNull { it.code == c }
+            // Almost everyone in Taiwan types by Zhuyin.
+            listOfNotNull(ZB.takeIf { l == "zh" && "TW" in parts }, entries.firstOrNull { it.code == c })
         }.distinct()
     }
 }
