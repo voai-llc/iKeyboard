@@ -152,6 +152,10 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     private val d = resources.displayMetrics.density
     private var full = 393f
     private var left = 0f
+    /** Room beside the keyboard for the camera or the phone's buttons, in points. The panel covers it, the keys stay out. */
+    var besideLeft = 0f; private set
+    var besideRight = 0f; private set
+    fun beside(l: Float, r: Float) { if (l != besideLeft || r != besideRight) { besideLeft = l; besideRight = r; invalidate() } }
     var board = Layouts.build(layer, lang, field, globe, Metrics(393f, false)); private set
     private val m get() = board.m
     val pane = EmojiPane(this)
@@ -338,7 +342,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         drawGhost(c)
         val h = height / d
         path.rewind(); val r = 27f * if (m.compact) .7f else 1f
-        path.addRoundRect(0f, top, full, h + 40, r, r, Path.Direction.CW)
+        path.addRoundRect(-besideLeft, top, full + besideRight, h + 40, r, r, Path.Direction.CW)
         fill.style = Paint.Style.FILL; fill.color = look.panel; c.drawPath(path, fill)
         fill.style = Paint.Style.STROKE; fill.strokeWidth = .8f; fill.color = look.edge; c.drawPath(path, fill); fill.style = Paint.Style.FILL
         drawBoard(c)

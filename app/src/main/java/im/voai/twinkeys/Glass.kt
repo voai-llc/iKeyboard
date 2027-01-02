@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -156,21 +157,23 @@ class Glass(context: Context, private val board: BoardView) {
         val r = if (m.compact) 19.dp else 27.dp
         val panel = RoundedCornerShape(topStart = r, topEnd = r)
         val top = board.headPt; val total = board.heightPt; val dark = look.dark
+        val beside = Modifier.fillMaxSize().padding(start = board.besideLeft.dp, end = board.besideRight.dp)
         Box(Modifier.fillMaxWidth().height(total.dp)) {
             Box(Modifier.fillMaxSize().layerBackdrop(whole)) {
                 // What the glass keys bend and blur.
                 Canvas(Modifier.offset(y = top.dp).fillMaxWidth().height((total - top).dp).clip(panel).layerBackdrop(behind)) { background(look, live) }
                 // Reaches below the screen, so the bright edge shows only on top and, thinly, at the sides.
-                Box(Modifier.offset(y = top.dp).fillMaxWidth().height((total - top).dp).wrapContentSize(Alignment.TopCenter, unbounded = true).requiredSize((board.fullPt + 1.4f).dp, (total - top + 30).dp).drawBackdrop(
+                Box(Modifier.offset(y = top.dp).fillMaxWidth().height((total - top).dp).wrapContentSize(Alignment.TopCenter, unbounded = true).requiredSize((board.fullPt + board.besideLeft + board.besideRight + 1.4f).dp, (total - top + 30).dp).drawBackdrop(
                     backdrop = behind, shape = { panel },
                     effects = {},
                     highlight = { Highlight(width = .8.dp, alpha = if (dark) .22f else .75f, style = HighlightStyle.Plain) }, shadow = { Shadow(radius = 10.dp, color = Color.Black.copy(alpha = .09f)) },
-                    onDrawSurface = { drawRect(tone(look, live).copy(alpha = if (live) .38f else .62f)) }
+                    onDrawSurface = { drawRect(tone(look, live).copy(alpha = if (live) .38f else .84f)) }
                 ))
+                Box(beside) {
                 // The panel behind the keys has one color, so there is nothing for them to bend or blur. Plain shapes look the
                 // same, and spare the phone some thirty glass effects for every key press.
                 if (board.keysShown) Canvas(Modifier.fillMaxSize()) {
-                    frame; val under = tone(look, live).copy(alpha = if (live) .25f else .46f)
+                    frame; val under = tone(look, live).copy(alpha = if (live) .25f else .70f)
                     for (k in board.board.keys) if (!k.strip && (!board.bare(k) || board.held(k))) {
                         val held = board.held(k); val at = Offset((board.leftPt + k.x).dp.toPx(), (board.lift + k.y).dp.toPx()); val size = Size(k.w.dp.toPx(), k.h.dp.toPx())
                         val round = CornerRadius(minOf(board.radius(k), k.h / 2, k.w / 2).dp.toPx())
@@ -180,11 +183,14 @@ class Glass(context: Context, private val board: BoardView) {
                 val fix = board.fixSlot
                 if (fix >= 0) { val w = board.slotW; Cap(behind, board.leftPt + fix * w + 3, board.lift + m.bar / 2 - 18, w - 6, 36f, 18f, if (dark) Color.White.copy(alpha = .16f) else Color.White.copy(alpha = .9f), dark, false) }
                 Canvas(Modifier.fillMaxSize()) { frame; drawIntoCanvas { board.drawBase(it.nativeCanvas) } }
+                }
             }
             val tint = Color(look.float)
+            Box(beside) {
             Canvas(Modifier.fillMaxSize()) { frame; drawIntoCanvas { board.drawOver(it.nativeCanvas, 0) } }
             board.popupBox()?.let { Pop(.9f, it.centerX(), it.bottom) { Lens(whole, it, tint.copy(alpha = .90f), 14f); Over(1) } }
             board.menuBox()?.let { Pop(.5f, 42f, it.bottom) { Lens(whole, it, tint.copy(alpha = .84f), 20f); Over(2) } }
+            }
         }
     }
 
@@ -218,7 +224,7 @@ class Glass(context: Context, private val board: BoardView) {
     private fun DrawScope.background(look: Look, live: Boolean) {
         val base = tone(look, live)
         // Without blur, what is behind only tints the panel, so its text cannot get in the way of ours.
-        drawRect(base.copy(alpha = if (live) .25f else .46f))
+        drawRect(base.copy(alpha = if (live) .25f else .70f))
     }
 }
 

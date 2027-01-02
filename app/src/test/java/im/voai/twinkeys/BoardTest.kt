@@ -577,6 +577,24 @@ class BoardTest {
         val page = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR, intArrayOf(0xFFE1306C.toInt(), 0xFFF77737.toInt(), 0xFF405DE6.toInt()))
         frame.background = page
         for (live in listOf(true, false)) for (dark in listOf(true, false)) { g.live = live; view.look = Look(dark); snap("glass-over-${if (live) "blur" else "noblur"}-${if (dark) "dark" else "light"}") }
+        // A camera on the left: the panel reaches the edge, the keys do not. White text behind must not show through.
+        g.live = false; frame.background = object : android.graphics.drawable.Drawable() {
+            val p = android.graphics.Paint().apply { color = 0xFFFFFFFF.toInt(); textSize = 15 * d; isFakeBoldText = true }
+            override fun draw(c: Canvas) { c.drawColor(0xFF000000.toInt()); for (i in 1..60) c.drawText("search for videos one two three four", 6 * d, i * 26 * d, p) }
+            override fun setAlpha(a: Int) {}
+            override fun setColorFilter(f: android.graphics.ColorFilter?) {}
+            @Deprecated("") override fun getOpacity() = android.graphics.PixelFormat.OPAQUE
+        }
+        frame.clipChildren = false; frame.clipToPadding = false; val side = (40 * d).toInt(); frame.setPadding(side, 0, 0, 0); (g.view.layoutParams as android.widget.FrameLayout.LayoutParams).leftMargin = -side; g.view.requestLayout(); view.beside(40f, 0f)
+        view.look = Look(true); pause(300)
+        run {
+            val b = Bitmap.createBitmap(view.width + side, view.height, Bitmap.Config.ARGB_8888); val spot = IntArray(2)
+            fun take(name: String) { pause(300); view.getLocationInWindow(spot); android.view.PixelCopy.request(a.window, android.graphics.Rect(spot[0] - side, spot[1], spot[0] + view.width, spot[1] + view.height), b, {}, android.os.Handler(Looper.getMainLooper())); pause(300); File("../previews/$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+            take("glass-camera"); val y0 = b.height - (60 * d).toInt(); val x = (3 * d).toInt()
+            assertTrue("the panel stops before the edge", (0 until (50 * d).toInt()).all { android.graphics.Color.green(b.getPixel(x, y0 + it)) in 10..60 })
+            view.look = Look(false); take("glass-camera-light"); view.look = Look(true); send(MotionEvent.ACTION_DOWN, at("e")); pause(500); take("glass-camera-hold"); send(MotionEvent.ACTION_CANCEL, at("e"))
+        }
+        view.look = Look(false); frame.setPadding(0, 0, 0, 0); (g.view.layoutParams as android.widget.FrameLayout.LayoutParams).leftMargin = 0; g.view.requestLayout(); view.beside(0f, 0f); pause(300)
         g.live = false; frame.setBackgroundColor(0xFFFFFFFF.toInt())
         view.slide = true; trail("hello") { snap("glass-draw") }
         view.canPaste = true; snap("glass-paste"); view.look = Look(true); snap("glass-paste-dark"); view.look = Look(false); view.offer = clipList[1]; snap("glass-offer"); view.look = Look(true); snap("glass-offer-dark"); view.look = Look(false); view.offer = null
@@ -636,16 +654,29 @@ class BoardTest {
             android.provider.Settings.Secure.putInt(s.contentResolver, "navigation_mode", mode); val i = android.graphics.Insets.of(0, 0, 0, bar)
             v.dispatchApplyWindowInsets(android.view.WindowInsets.Builder().setInsets(android.view.WindowInsets.Type.navigationBars(), i).setInsets(android.view.WindowInsets.Type.tappableElement(), i).build()); return b.navigation
         }
-        assertEquals(48f, tell(0, 144), 0f); assertEquals(0f, tell(0, 0), 0f); assertEquals(48f, tell(0, 144), 0f); assertEquals(48f, tell(2, 0), 0f); s.onDestroy()
+        assertEquals(48f, tell(0, 144), 0f); assertEquals(0f, tell(0, 0), 0f); assertEquals(48f, tell(0, 144), 0f); assertEquals(0f, tell(2, 0), 0f); s.onDestroy()
+    }
+    /** The real service, with the camera on the left of a phone on its side. */
+    @Test @Config(qualifiers = "w800dp-h360dp-land-xxhdpi") fun `the panel reaches the edge beside a camera`() {
+        val s = Robolectric.buildService(TwinService::class.java).create().get(); val v = s.onCreateInputView() as android.view.ViewGroup; val b = v.getChildAt(v.childCount - 1) as BoardView
+        v.dispatchApplyWindowInsets(android.view.WindowInsets.Builder().setInsets(android.view.WindowInsets.Type.displayCutout(), android.graphics.Insets.of(120, 0, 0, 0)).build())
+        val g = v.getChildAt(0); val spec = View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY)
+        b.measure(View.MeasureSpec.makeMeasureSpec(2280, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.AT_MOST)); assertEquals(120, v.paddingLeft); assertEquals(40f, b.besideLeft, 0f)
+        if (g !== b) assertEquals(-120, (g.layoutParams as android.widget.FrameLayout.LayoutParams).leftMargin)
+        // Without glass the board draws the panel itself, past its own edge.
+        b.glass = false; b.layout(120, 0, 2400, b.measuredHeight); val p = Bitmap.createBitmap(2400, b.height, Bitmap.Config.ARGB_8888); val c = Canvas(p); c.translate(120f, 0f); b.draw(c)
+        assertTrue(android.graphics.Color.alpha(p.getPixel(20, b.height - 60)) > 200); assertEquals(0, android.graphics.Color.alpha(p.getPixel(20, 10))); File("../previews/side-camera.png").outputStream().use { p.compress(Bitmap.CompressFormat.PNG, 100, it) }; s.onDestroy()
     }
     @Test fun `room for system buttons`() {
         assertEquals(0f, roomBelow(36, 48f, false, 0f, 24f), 0f)   // Hidden, gesture line only.
         assertEquals(48f, roomBelow(36, 48f, false, 48f, 48f), 0f) // Hidden, but there are real navigation buttons.
         assertEquals(48f, roomBelow(36, 48f, true, 0f, 24f), 0f)   // The phone kept them.
-        assertEquals(48f, roomBelow(36, 0f, true, 0f, 15f), 0f)    // The phone says nothing.
+        assertEquals(48f, roomBelow(36, 0f, true, 0f, 0f), 0f)     // The phone says nothing.
+        assertEquals(0f, roomBelow(36, 0f, true, 0f, 0f, 2), 0f); assertEquals(0f, roomBelow(36, 0f, true, 0f, 15f), 0f) // Gestures, and no buttons.
+        assertEquals(48f, roomBelow(33, 0f, true, 0f, 15f, 2), 0f) // Older Android cannot hide its buttons.
         assertEquals(48f, roomBelow(33, 0f, true, 0f, 24f), 0f)
-        assertEquals(48f, roomBelow(36, 0f, true, 48f, 48f, true), 0f) // Three buttons.
-        for (sdk in listOf(30, 33, 36)) assertEquals(0f, roomBelow(sdk, 0f, true, 0f, 0f, true), 0f) // Three buttons, hidden by the app.
+        assertEquals(48f, roomBelow(36, 0f, true, 48f, 48f, 0), 0f) // Three buttons.
+        for (sdk in listOf(30, 33, 36)) assertEquals(0f, roomBelow(sdk, 0f, true, 0f, 0f, 0), 0f) // Three buttons, hidden by the app.
         settings.choose(Settings.HEIGHT, 4); view.dress(settings, true); field(InputType.TYPE_CLASS_TEXT); view.navigation = 48f; layout(); shot("bar-shown"); val high = view.heightPt
         view.navigation = 0f; layout(); shot("bar-hidden"); println("bar hidden: $high to ${view.heightPt}"); assertTrue(high - view.heightPt > 25); settings.choose(Settings.HEIGHT, 1); view.dress(settings, false)
         for (room in listOf(0f, 24f, 48f)) for (type in listOf(InputType.TYPE_CLASS_TEXT, InputType.TYPE_CLASS_PHONE)) {

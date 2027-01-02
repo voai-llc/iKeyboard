@@ -92,7 +92,7 @@ class TwinService : InputMethodService(), Host {
             @Suppress("DEPRECATION") w.navigationBarColor = 0
         }
         return FrameLayout(this).apply {
-            clipChildren = false
+            clipChildren = false; clipToPadding = false
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 val o = owner ?: ImeOwner().also { owner = it }
                 // Compose looks for these on the top view of the window.
@@ -105,11 +105,13 @@ class TwinService : InputMethodService(), Host {
                 val n = i.getInsets(WindowInsets.Type.navigationBars())
                 // On its side, a phone can have its buttons or its camera beside the keyboard.
                 val cut = i.getInsets(WindowInsets.Type.displayCutout())
-                f.setPadding(maxOf(n.left, cut.left), 0, maxOf(n.right, cut.right), 0)
-                val dp = resources.displayMetrics.density; val bar = WindowInsets.Type.captionBar()
+                val l = maxOf(n.left, cut.left); val r = maxOf(n.right, cut.right); f.setPadding(l, 0, r, 0)
+                // Only the keys stay clear of them. The panel reaches both edges of the screen.
+                glass?.view?.let { g -> (g.layoutParams as FrameLayout.LayoutParams).let { p -> if (p.leftMargin != -l || p.rightMargin != -r) { p.leftMargin = -l; p.rightMargin = -r; g.layoutParams = p } } }
+                val dp = resources.displayMetrics.density; v.beside(l / dp, r / dp); val bar = WindowInsets.Type.captionBar()
                 // Someone who wants less room below gets it where the phone does not say if its buttons are there.
                 below = { roomBelow(android.os.Build.VERSION.SDK_INT, i.getInsetsIgnoringVisibility(bar).bottom / dp, i.isVisible(bar),
-                    i.getInsets(WindowInsets.Type.tappableElement()).bottom / dp, n.bottom / dp, buttonBar(), if (settings.at(Settings.CHIN) < 2) 0f else 48f) }
+                    i.getInsets(WindowInsets.Type.tappableElement()).bottom / dp, n.bottom / dp, navigationMode(), if (settings.at(Settings.CHIN) < 2) 0f else 48f) }
                 v.navigation = below()
                 i
             }
@@ -121,11 +123,10 @@ class TwinService : InputMethodService(), Host {
         b.tooSlow = if (settings.blurOpen) ({ settings.slow(); b.on = false }) else null
     } }
     private var below = { 0f }
-    /** True when the phone is set to navigation buttons, and false for gestures or when it does not say. */
-    private fun buttonBar(): Boolean {
+    /** 0 or 1: navigation buttons. 2: gestures. -1: the phone does not say. */
+    private fun navigationMode(): Int {
         val id = resources.getIdentifier("config_navBarInteractionMode", "integer", "android")
-        val mode = runCatching { android.provider.Settings.Secure.getInt(contentResolver, "navigation_mode") }.getOrNull() ?: runCatching { resources.getInteger(id) }.getOrDefault(2)
-        return mode == 0 || mode == 1
+        return runCatching { android.provider.Settings.Secure.getInt(contentResolver, "navigation_mode") }.getOrNull() ?: runCatching { resources.getInteger(id) }.getOrDefault(-1)
     }
 
     override fun onEvaluateFullscreenMode() = false
@@ -346,10 +347,12 @@ class TwinService : InputMethodService(), Host {
  * Space to leave under our own icons for buttons the system may draw there, in dp.
  * [caption] is the height of the button bar Android draws over keyboards, and [shown] tells if it is still there after we asked to hide it.
  */
-internal fun roomBelow(sdk: Int, caption: Float, shown: Boolean, tappable: Float, navigation: Float, buttons: Boolean = false, guess: Float = 48f) = when {
+internal fun roomBelow(sdk: Int, caption: Float, shown: Boolean, tappable: Float, navigation: Float, mode: Int = -1, guess: Float = 48f) = when {
     // The phone's own bar with back, home and recents. Android draws nothing more over the keyboard, so when an app hides the bar no room is needed.
-    buttons -> maxOf(tappable, navigation)
+    mode == 0 || mode == 1 -> maxOf(tappable, navigation)
     sdk >= 34 && caption > 0 && !shown -> tappable // Hidden. The gesture line alone needs no room.
+    // Gestures, or a bar as thin as the gesture line, and nothing to tap down there. Our icons are clear of the gesture line as it is.
+    sdk >= 34 && (mode == 2 || navigation in 1f..32f) && caption == 0f && tappable == 0f -> 0f
     caption > 0 || tappable > 0 -> maxOf(caption, tappable, navigation)
     else -> if (guess == 0f) 0f else maxOf(guess, navigation) // The phone does not say, so its buttons may well be there.
 }
