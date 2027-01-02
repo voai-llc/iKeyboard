@@ -121,7 +121,7 @@ class PickActivity : Activity() {
 
     /** Draws the real keyboard, small, with one answer tried on and the rest as the user has it. Always in English, like the app. */
     private class Picture(private val c: Context, private val choice: Choice, private val night: Boolean) {
-        private val board = BoardView(c, SetupActivity.Nobody)
+        private val board = BoardView(c, SetupActivity.Nobody).apply { free = true }
         private val d = c.resources.displayMetrics.density
         private val learned = Learned(File(c.cacheDir, "none"))
 

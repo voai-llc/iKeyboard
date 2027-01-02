@@ -5,6 +5,9 @@ import android.graphics.Color as AColor
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.FrameMetrics
 import android.view.View
 import android.view.Window
 import android.view.WindowManager
@@ -77,13 +80,37 @@ class ImeOwner : SavedStateRegistryOwner {
     fun close() { registry.currentState = Lifecycle.State.DESTROYED }
 }
 
+/** Tells when a phone is too slow: two times in a row, more than a third of sixty pictures took longer than 28 ms. */
+class Pace {
+    private var all = 0; private var late = 0; private var bad = 0
+    fun clear() { all = 0; late = 0; bad = 0 }
+    fun slow(nanos: Long): Boolean {
+        all++; if (nanos > 28_000_000) late++
+        if (all < 60) return false
+        bad = if (late > 20) bad + 1 else 0; all = 0; late = 0
+        return bad >= 2
+    }
+}
+
 /** Android's own blur of the app behind the keyboard. Many phones have it, some makers turn it off. */
 class BehindBlur(private val window: Window, private val top: () -> Int, private val report: (Boolean) -> Unit) {
     private val d = window.context.resources.displayMetrics.density
     private fun clear() = GradientDrawable().apply { setColor(AColor.TRANSPARENT); cornerRadius = 27 * d }
     private var shape = clear()
     private val manager = window.context.getSystemService(WindowManager::class.java)
-    var on = false; set(v) { if (field != v) { field = v; window.setBackgroundBlurRadius(if (v) (24 * d).toInt() else 0) } }
+    var on = false; set(v) { if (field != v) { field = v; window.setBackgroundBlurRadius(if (v) (24 * d).toInt() else 0); watch() } }
+    /** Called once when this phone cannot keep up with the blur. Null: nobody wants to know. */
+    var tooSlow: (() -> Unit)? = null; set(v) { field = v; watch() }
+    private val pace = Pace(); private var watching = false
+    private val frames = Window.OnFrameMetricsAvailableListener { _, f, _ ->
+        if (live && f.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 0L && pace.slow(f.getMetric(FrameMetrics.TOTAL_DURATION))) tooSlow?.let { tooSlow = null; it() }
+    }
+    private var live = false
+    private fun watch() {
+        val want = on && tooSlow != null; if (want == watching) return
+        watching = want; pace.clear()
+        if (want) window.addOnFrameMetricsAvailableListener(frames, Handler(Looper.getMainLooper())) else window.removeOnFrameMetricsAvailableListener(frames)
+    }
 
     init {
         window.setBackgroundDrawable(shape)
@@ -101,7 +128,7 @@ class BehindBlur(private val window: Window, private val top: () -> Int, private
             l.setLayerInsetTop(0, top()); l.setLayerInsetBottom(0, -(27 * d).toInt())
             val b = android.graphics.Rect(l.bounds); l.setBounds(0, 0, 0, 0); l.bounds = b; l.invalidateSelf()
         }
-        report(on && l != null && manager.isCrossWindowBlurEnabled)
+        live = on && l != null && manager.isCrossWindowBlurEnabled; report(live)
     }
 }
 
@@ -145,13 +172,13 @@ class Glass(context: Context, private val board: BoardView) {
                 if (board.keysShown) Canvas(Modifier.fillMaxSize()) {
                     frame; val under = tone(look, live).copy(alpha = if (live) .25f else .46f)
                     for (k in board.board.keys) if (!k.strip && (!board.bare(k) || board.held(k))) {
-                        val held = board.held(k); val at = Offset((board.leftPt + k.x).dp.toPx(), (BoardView.HEAD + k.y).dp.toPx()); val size = Size(k.w.dp.toPx(), k.h.dp.toPx())
+                        val held = board.held(k); val at = Offset((board.leftPt + k.x).dp.toPx(), (board.lift + k.y).dp.toPx()); val size = Size(k.w.dp.toPx(), k.h.dp.toPx())
                         val round = CornerRadius(minOf(board.radius(k), k.h / 2, k.w / 2).dp.toPx())
                         drawRoundRect(under, at, size, round); drawRoundRect(cap(k, held, look), at, size, round)
                     }
                 }
                 val fix = board.fixSlot
-                if (fix >= 0) { val w = board.slotW; Cap(behind, board.leftPt + fix * w + 3, BoardView.HEAD + m.bar / 2 - 18, w - 6, 36f, 18f, if (dark) Color.White.copy(alpha = .16f) else Color.White.copy(alpha = .9f), dark, false) }
+                if (fix >= 0) { val w = board.slotW; Cap(behind, board.leftPt + fix * w + 3, board.lift + m.bar / 2 - 18, w - 6, 36f, 18f, if (dark) Color.White.copy(alpha = .16f) else Color.White.copy(alpha = .9f), dark, false) }
                 Canvas(Modifier.fillMaxSize()) { frame; drawIntoCanvas { board.drawBase(it.nativeCanvas) } }
             }
             val tint = Color(look.float)
@@ -167,7 +194,7 @@ class Glass(context: Context, private val board: BoardView) {
         LaunchedEffect(Unit) { p.animateTo(1f, spring(dampingRatio = .78f, stiffness = 650f)) }
         Box(Modifier.fillMaxSize().graphicsLayer {
             val s = from + (1 - from) * p.value; scaleX = s; scaleY = s; alpha = (p.value * 2.5f).coerceIn(0f, 1f)
-            transformOrigin = TransformOrigin(x / board.fullPt, (y + BoardView.HEAD) / board.heightPt)
+            transformOrigin = TransformOrigin(x / board.fullPt, (y + board.lift) / board.heightPt)
         }) { content() }
     }
 
@@ -175,7 +202,7 @@ class Glass(context: Context, private val board: BoardView) {
 
     @Composable
     private fun Lens(back: Backdrop, r: android.graphics.RectF, tint: Color, soft: Float) = Box(
-        Modifier.offset(r.left.dp, (r.top + BoardView.HEAD).dp).size(r.width().dp, r.height().dp).drawBackdrop(back, { RoundedCornerShape(24.dp) },
+        Modifier.offset(r.left.dp, (r.top + board.lift).dp).size(r.width().dp, r.height().dp).drawBackdrop(back, { RoundedCornerShape(24.dp) },
             { vibrancy(); blur(soft.dp.toPx()); lens(16.dp.toPx(), 32.dp.toPx(), depthEffect = true) },
             highlight = { Highlight(width = .8.dp, alpha = if (board.look.dark) .35f else .9f, style = HighlightStyle.Plain) }, shadow = { Shadow(20.dp, DpOffset(0.dp, 4.dp), Color.Black.copy(alpha = .20f)) }, onDrawSurface = { drawRect(tint) })
     )

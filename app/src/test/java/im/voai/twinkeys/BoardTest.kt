@@ -850,6 +850,27 @@ class BoardTest {
     }
     private fun tap2(x: Float, y: Float) { send(MotionEvent.ACTION_DOWN, Triple(0, x, y)); send(MotionEvent.ACTION_UP, Triple(0, x, y)); pause(50) }
 
+    /** Measured as Android does it, with the height there is. */
+    private fun sideways(h: Int, name: String) {
+        view.measure(View.MeasureSpec.makeMeasureSpec((800 * d).toInt(), View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec((h * d).toInt(), View.MeasureSpec.AT_MOST)); view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+        assertTrue("$name ${view.measuredHeight / d} of $h", view.measuredHeight <= h * d + 1); val m = view.board.m; assertTrue("$name keys ${m.keyH}", m.keyH >= 20)
+        val bottom = view.lift + view.board.keys.maxOf { it.y + it.h }; assertTrue("$name ends at $bottom", bottom <= h)
+        val b = Bitmap.createBitmap(view.width, (h * d).toInt(), Bitmap.Config.ARGB_8888); val c = Canvas(b); c.drawColor(0xFFFFFFFF.toInt()); c.translate(0f, (b.height - view.height).toFloat()); view.draw(c); File("../previews/side-$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        // A tap lands on the key under the finger, and its popup is not cut off.
+        val k = view.board.keys.first { it.kind == Kind.CHAR || it.kind == Kind.KANA }; edit.setText("")
+        val now = SystemClock.uptimeMillis(); for (a in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) view.dispatchTouchEvent(MotionEvent.obtain(now, now, a, k.cx * d, (view.lift + k.cy) * d, 0))
+        assertTrue("$name typed nothing", got.isNotEmpty())
+    }
+    private fun allSideways(h: Int) { for (room in listOf(0f, 48f)) for (l in listOf(Lang.EN, Lang.TH, Lang.JA, Lang.AR)) { speak(l); view.navigation = room; view.setup(l, Field.TEXT, true, Enter.RETURN, 0); view.unlockShift(); sideways(h, "$h-${room.toInt()}-${l.code}") } }
+    @Test @Config(qualifiers = "w800dp-h360dp-land-xxhdpi") fun `all of it fits sideways`() { allSideways(360); allSideways(336) }
+    @Test @Config(qualifiers = "w640dp-h320dp-land-xxhdpi") fun `all of it fits sideways on a small phone`() = allSideways(296)
+    @Test fun `slow phones do without the blur`() {
+        assertTrue(Settings.weak(true, 0, 0, 0)); assertTrue(Settings.weak(false, 3_900_000_000, 2_800_000, 0)); assertTrue(Settings.weak(false, 8_000_000_000, 2_200_000, 0))
+        assertFalse(Settings.weak(false, 8_000_000_000, 2_840_000, 0)); assertFalse(Settings.weak(false, 8_000_000_000, 2_000_000, 33)); assertFalse(Settings.weak(false, 8_000_000_000, 0, 0))
+        val p = Pace(); assertFalse((1..600).any { p.slow(if (it % 5 == 0) 40_000_000 else 9_000_000) }); p.clear(); assertEquals(120, (1..600).first { p.slow(if (it % 2 == 0) 40_000_000 else 9_000_000) })
+        // The user's own answer counts more.
+        settings.set(Settings.BLUR, true); settings.slow(); assertTrue(settings.blur); assertFalse(settings.blurOpen); settings.fresh(); assertTrue(settings.blurOpen)
+    }
     @Test @Config(qualifiers = "w800dp-h393dp-land") fun `the three dots, lying`() {
         settings.set(Settings.MORE, true); again(); fun lay() { view.measure(View.MeasureSpec.makeMeasureSpec((800 * d).toInt(), View.MeasureSpec.EXACTLY), 0); view.layout(0, 0, view.measuredWidth, view.measuredHeight) }
         lay(); assertTrue(strip().contains("MORE")); view.turn(Layer.MORE); lay(); shot("more-lying"); val (x, y) = view.morePane.middle(More.SETTINGS); assertEquals(8, view.morePane.at(x, y)) // Without the three that only work upright.

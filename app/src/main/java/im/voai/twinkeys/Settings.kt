@@ -7,7 +7,12 @@ import android.content.res.Resources
 class Settings(private val context: Context, private val trial: Pair<Choice, Int>? = null) {
     val store = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val tried: Map<String, Any> = trial?.let { (c, i) -> if (c === STYLE) STYLES[i] + (c.key to i) else mapOf(c.key to i) } ?: emptyMap()
-    fun on(key: String) = tried[key] as? Boolean ?: store.getBoolean(key, key !in OFF)
+    fun on(key: String) = tried[key] as? Boolean ?: if (key == BLUR) blur else store.getBoolean(key, key !in OFF)
+    /** The blur behind the keyboard, unless the phone is too slow for it. The user's own answer always counts. */
+    val blur get() = store.getBoolean(BLUR, !store.getBoolean(SLOW, false) && !weak(context))
+    fun slow() = store.edit().putBoolean(SLOW, true).apply()
+    /** Nobody answered yet, so it may be turned off when it is too slow. */
+    val blurOpen get() = !store.contains(BLUR)
     fun set(key: String, on: Boolean) = store.edit().putBoolean(key, on).apply()
     fun at(c: Choice): Int = tried[c.key] as? Int ?: if (c === APPEARANCE) THEMES.indexOf(store.getString("theme", "auto")).coerceAtLeast(0) else store.getInt(c.key, if (c === HEIGHT && !on("short")) 4 else if (c === POPUP && !on("preview")) 2 else c.start).coerceIn(c.names.indices)
     /** Choosing a style also sets everything in [STYLES]. Each of those can be changed afterwards. */
@@ -16,7 +21,7 @@ class Settings(private val context: Context, private val trial: Pair<Choice, Int
     fun plain() { if (at(STYLE) != 0) choose(STYLE, 0); store.edit().apply { for (k in LOOKS) remove(k); remove("short") }.apply() }
     /** Everything as at first. Only what is not a setting stays: languages, recent emoji, learned words, sound files, and the clipboard with how it is kept. */
     fun fresh() = store.edit().apply {
-        for (k in LIVE + (CHOICES - KEEP).map { it.key } + listOf(SOUND, HAPTIC, CAPS, CORRECT, PERIOD, SMART, GLASS, SLIDE, INLINE, PASTE, "short", "preview", "hand")) remove(k)
+        for (k in LIVE + (CHOICES - KEEP).map { it.key } + listOf(SOUND, HAPTIC, CAPS, CORRECT, PERIOD, SMART, GLASS, BLUR, SLOW, SLIDE, INLINE, PASTE, "short", "preview", "hand")) remove(k)
     }.apply()
     /** What was dragged: the share of the screen, and how far the sides are moved in, as parts of the width. */
     fun size() = floatArrayOf(store.getFloat(SIZE, BoardView.SHARE), store.getFloat(LEFT, 0f), store.getFloat(RIGHT, 0f))
@@ -52,7 +57,7 @@ class Settings(private val context: Context, private val trial: Pair<Choice, Int
 
     companion object {
         const val SOUND = "sound"; const val HAPTIC = "haptic"; const val CAPS = "caps"; const val CORRECT = "correct"
-        const val PREDICT = "predict"; const val PERIOD = "period"; const val SMART = "smart"; const val GLASS = "glass"; const val SLIDE = "slide"; const val INLINE = "inline"; const val CLIPS = "clips"; const val PASTE = "paste"
+        const val PREDICT = "predict"; const val PERIOD = "period"; const val SMART = "smart"; const val GLASS = "glass"; const val BLUR = "blur"; private const val SLOW = "blurSlow"; const val SLIDE = "slide"; const val INLINE = "inline"; const val CLIPS = "clips"; const val PASTE = "paste"
         const val MIC = "mic"; const val CLOSE = "close"; const val BOLD = "bold"; const val DIGITS = "digits"; const val DOTS = "dots"
         const val HINTS = "hints"; const val COMMA = "comma"; const val SWITCH = "switch"; const val UNDER = "under"
         const val GLOBE = "globe"; const val LABEL = "label"; const val TRACK = "track"; const val MORE = "more"; const val FACE = "face"
@@ -94,6 +99,15 @@ class Settings(private val context: Context, private val trial: Pair<Choice, Int
         val LOOKS = setOf("theme", BOLD, COLOR.key, ACCENT.key, HEIGHT.key, CORNERS.key, LETTERS.key, CHIN.key, FUNCTION.key, SIZE, LEFT, RIGHT)
         /** These change the keyboard at once, even while it is open. */
         val LIVE = LOOKS + setOf(MIC, CLOSE, PREDICT, DIGITS, DOTS, SYMBOLS.key, ORDER.key, BAR.key, POPUP.key, STYLE.key, HINTS, COMMA, SWITCH, UNDER, GLOBE, LABEL, TRACK, HOLD.key, ERASE.key, GLIDE.key, MORE, FACE)
+        /** Phones with little memory or a slow processor, where the blur would hold up every picture on the screen. */
+        private var weak: Boolean? = null
+        private fun weak(c: Context) = weak ?: run {
+            val a = c.getSystemService(android.app.ActivityManager::class.java); val memory = android.app.ActivityManager.MemoryInfo().also { a.getMemoryInfo(it) }.totalMem
+            // In kHz. Some phones do not tell.
+            val speed = (0 until Runtime.getRuntime().availableProcessors()).mapNotNull { i -> runCatching { java.io.File("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq").readText().trim().toLong() }.getOrNull() }.maxOrNull() ?: 0L
+            weak(a.isLowRamDevice, memory, speed, if (android.os.Build.VERSION.SDK_INT >= 31) android.os.Build.VERSION.MEDIA_PERFORMANCE_CLASS else 0)
+        }.also { weak = it }
+        internal fun weak(low: Boolean, memory: Long, speed: Long, rank: Int) = rank == 0 && (low || memory in 1..4_200_000_000 || speed in 1..2_300_000)
         private val OFF = setOf(HAPTIC, BOLD, DIGITS, DOTS, HINTS, COMMA, SWITCH)
     }
 }

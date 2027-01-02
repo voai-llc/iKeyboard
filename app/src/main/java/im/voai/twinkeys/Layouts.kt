@@ -15,13 +15,13 @@ class Key(
 
 /** All sizes in points of a 393 pt wide iPhone, measured from the pictures in Apple's iOS 27 guide. [tall] stretches the heights only.
  * [chin] is an answer of [Settings.CHIN]: the room under the keys. [digits]: a row of numbers above the letters. */
-class Metrics(val width: Float, val compact: Boolean, topRoom: Float = 0f, val tall: Float = 1f, private val chin: Int = 2, val digits: Boolean = false) {
+class Metrics(val width: Float, val compact: Boolean, private val topRoom: Float = 0f, val tall: Float = 1f, private val chin: Int = 2, val digits: Boolean = false) {
     val scale = if (compact) 1f else (width / 393f).coerceIn(.9f, 1.12f)
     val side = 6.2f * scale
     val gapX = 6.15f * scale
-    val gapY = (if (compact) 7f else 11f * tall) * scale
-    val keyH = (if (compact) 33f else 43.3f * tall) * scale
-    val bar = if (topRoom > 0) topRoom else (if (compact) 40f else 52f * tall) * scale
+    val gapY = (if (compact) 7f else 11f) * tall * scale
+    val keyH = (if (compact) 33f else 43.3f) * tall * scale
+    val bar = if (topRoom > 0) topRoom else (if (compact) 40f * tall.coerceAtLeast(.9f) else 52f * tall) * scale
     val radius = (if (compact) 7f else 8.5f) * scale
     private fun low(k: Float) = if (compact) k.coerceIn(.8f, 1f) else k
     val strip = (if (compact) 40f else 78f * tall) * scale * low(ROOM[chin])
@@ -36,6 +36,7 @@ class Metrics(val width: Float, val compact: Boolean, topRoom: Float = 0f, val t
     fun stripWith(room: Float) = maxOf(strip, iconY + 18 + room)
     /** The same keys with other things around them. */
     fun with(topRoom: Float, chin: Int, digits: Boolean) = Metrics(width, compact, topRoom, tall, chin, digits)
+    fun stretched(tall: Float) = Metrics(width, compact, topRoom, tall, chin, digits)
     private companion object { val ROOM = floatArrayOf(.55f, .76f, 1f, 1.3f); val ICON = floatArrayOf(.54f, .74f, 1f, 1f) }
 }
 
@@ -44,6 +45,15 @@ fun fitted(width: Float, topRoom: Float, room: Float, height: Float): Metrics {
     var a = .72f; var b = 1.7f
     repeat(20) { val v = (a + b) / 2; val m = Metrics(width, false, topRoom, v); if (m.keysBottom + m.stripWith(room) > height) b = v else a = v }
     return Metrics(width, false, topRoom, a)
+}
+
+/** A phone on its side is low: all of the keyboard has to fit in [height], so the keys get lower where they must. */
+fun lowered(m: Metrics, room: Float, height: Float): Metrics {
+    fun all(m: Metrics) = m.keysBottom + m.stripWith(room)
+    if (all(m) <= height) return m
+    var a = .6f; var b = 1f
+    repeat(16) { val v = (a + b) / 2; if (all(m.stretched(v)) > height) b = v else a = v }
+    return m.stretched(a)
 }
 
 class Board(val keys: List<Key>, val m: Metrics) {

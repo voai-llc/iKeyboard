@@ -169,8 +169,15 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     private val box = RectF()
     private val timer = Handler(Looper.getMainLooper())
 
+    /** The height that Android has for this view, in points, or 0 when it did not say. */
+    private var space = 0f
+    /** For pictures of the keyboard in the settings, which may be as high as they like. */
+    var free = false
+    /** The see-through part above the keys. It may not push the keyboard out of a phone on its side. */
+    val lift get() = if (!lying || free) HEAD else ((if (space > 0) minOf(space, screen) else screen - 24) - m.keysBottom - stripH).coerceIn(SEARCH + 4, HEAD)
+
     /** Where the keyboard itself starts, in points from the top of the view. */
-    val top get() = HEAD - if (query != null) SEARCH else 0f
+    val top get() = lift - if (query != null) SEARCH else 0f
     val panelTopPx get() = (top * d).toInt()
     val menuOpen get() = menu
     private val stripH get() = m.stripWith(navigation)
@@ -182,7 +189,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     val headPt get() = top
     val fullPt get() = full
     val leftPt get() = left
-    val heightPt get() = HEAD + m.keysBottom + stripH
+    val heightPt get() = lift + m.keysBottom + stripH
     val keysShown get() = !page
     /** There is something to paste: shows a button at the end of the bar. */
     var canPaste = false; set(v) { if (field != v) { field = v; invalidate() } }
@@ -198,7 +205,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     fun menuBox(): RectF? = if (menu) RectF(4.5f, menuY, 233.5f, menuY + menuH) else null
     fun drawBase(c: Canvas) { pane.tick(); clipPane.tick(); picks.tick(); c.save(); c.scale(d, d); drawBoard(c); c.restore() }
     fun drawOver(c: Canvas, what: Int) {
-        c.save(); c.scale(d, d); if (what == 0) drawGhost(c); c.translate(0f, HEAD)
+        c.save(); c.scale(d, d); if (what == 0) drawGhost(c); c.translate(0f, lift)
         when (what) { 0 -> { drawTrail(c); c.translate(left, 0f); callouts().forEach { drawCallout(c, it) }; if (sizing) { c.translate(-left, 0f); drawSizer(c) } }; 1 -> popup?.let { drawPopup(c, it) }; 2 -> if (menu) drawMenu(c) }
         c.restore()
     }
@@ -240,7 +247,9 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         val plain = if (compact || !low) Metrics(w, compact, topRoom) else fitted(w, topRoom, navigation, screen * share)
         // The keys get their size from the plain keyboard. Without the bar, with a row of numbers or with less room below,
         // they keep it, and the keyboard gets lower or higher.
-        return plain.with(if (bare || pad) 10f else 0f, chin, (digits && !compact && lang.way != Way.KANA || typing.top.isNotEmpty()) && !pad)
+        val all = plain.with(if (bare || pad) 10f else 0f, chin, (digits && !compact && lang.way != Way.KANA || typing.top.isNotEmpty()) && !pad)
+        // Two thirds of a phone on its side, a bit more over its own buttons, and never so much that there is no room for a popup.
+        return if (compact) lowered(all, navigation, minOf(screen * .66f + navigation * .6f, (if (space > 0) space else screen) - SEARCH - 4)) else all
     }
     /** The largest answer: some of these leave out the system bars. */
     private val screen get() = maxOf(context.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds.height() / d,
@@ -276,7 +285,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         when (t.slot) {
             0 -> frame[0] = (t.x + t.ax).coerceIn(0f, maxOf(0f, frame[2] - full * .7f)).let { if (it < 5) 0f else it }
             2 -> frame[2] = (t.x + t.ax).coerceIn(minOf(full, frame[0] + full * .7f), full).let { if (it > full - 5) full else it }
-            else -> frame[1] = (t.y + t.ax).coerceIn(4 - HEAD, low0 - shareOf(.74f).let { it / shareNow * low0 })
+            else -> frame[1] = (t.y + t.ax).coerceIn(4 - lift, low0 - shareOf(.74f).let { it / shareNow * low0 })
         }
     }
     /** The share of the screen that the plain keyboard has with keys this [tall]. */
@@ -307,8 +316,10 @@ class BoardView(context: Context, private val host: Host) : View(context) {
 
     override fun onMeasure(ws: Int, hs: Int) {
         val w = MeasureSpec.getSize(ws)
-        if (w > 0 && abs(w / d - full) > .5f) { full = w / d; rebuild(); reopen() }
-        setMeasuredDimension(w, ((HEAD + m.keysBottom + stripH) * d).toInt())
+        val h = if (MeasureSpec.getMode(hs) == MeasureSpec.UNSPECIFIED) 0f else MeasureSpec.getSize(hs) / d
+        val other = lying && !free && abs(h - space) > .5f; space = h
+        if (w > 0 && (abs(w / d - full) > .5f || other)) { full = w / d; rebuild(); reopen() }
+        setMeasuredDimension(w, ((lift + m.keysBottom + stripH) * d).toInt())
     }
 
     // ---- Drawing ----
@@ -331,7 +342,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         fill.style = Paint.Style.FILL; fill.color = look.panel; c.drawPath(path, fill)
         fill.style = Paint.Style.STROKE; fill.strokeWidth = .8f; fill.color = look.edge; c.drawPath(path, fill); fill.style = Paint.Style.FILL
         drawBoard(c)
-        c.translate(0f, HEAD)
+        c.translate(0f, lift)
         drawTrail(c)
         c.save(); c.translate(left, 0f); callouts().forEach { drawCallout(c, it) }; c.restore()
         popup?.let { drawPopup(c, it) }
@@ -343,7 +354,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     private fun drawBoard(c: Canvas) {
         c.save()
         if (query != null) drawSearch(c)
-        c.translate(0f, HEAD)
+        c.translate(0f, lift)
         if (layer == Layer.EMOJI) pane.draw(c, look, text, icons)
         else if (layer == Layer.MORE) morePane.draw(c, look, text, icons, touches.values.firstOrNull { it.mode == Mode.MORE }?.slot ?: -1, hand) { prefs?.on(it) == true }
         else if (layer == Layer.CLIPS) clipPane.draw(c, look, text, icons)
@@ -428,8 +439,8 @@ class BoardView(context: Context, private val host: Host) : View(context) {
         fill.color = look.faint; c.drawCircle(full - 30, top + 28, 9f, fill)
         fill.color = look.panel; fill.strokeWidth = 1.8f; c.drawLine(full - 33, top + 25, full - 27, top + 31, fill); c.drawLine(full - 27, top + 25, full - 33, top + 31, fill)
         text.textAlign = Paint.Align.CENTER; text.textSize = 30f; text.color = 0xFF000000.toInt()
-        c.save(); c.clipRect(0f, top + 48, full, HEAD + m.bar)
-        found.forEachIndexed { i, e -> c.drawText(e, 30f + i * 44 - foundScroll, HEAD + m.bar / 2 + 9, text) }
+        c.save(); c.clipRect(0f, top + 48, full, lift + m.bar)
+        found.forEachIndexed { i, e -> c.drawText(e, 30f + i * 44 - foundScroll, lift + m.bar / 2 + 9, text) }
         c.restore()
     }
 
@@ -509,7 +520,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     }
 
     private fun glyph(c: Canvas, t: String, x: Float, y: Float, grow: Float, color: Int, room: Float = 0f) {
-        val s = m.scale * grow * this.grow * if (m.compact) .88f else .98f
+        val s = m.scale * grow * this.grow * if (m.compact) .88f * minOf(1f, m.tall * 1.12f) else .98f
         val ch = t[0]
         val arabic = ch in '\u0600'..'\u06ff'
         when {
@@ -575,7 +586,7 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     /** The menu has room for five. With more, it starts at the one in use. */
     private val menuLangs get() = if (langs.size <= 5) langs else langs.indexOf(lang).coerceAtLeast(0).let { i -> List(5) { langs[(i + it) % langs.size] } }
     private val menuItems get() = listOf("Keyboard Settings…") + menuLangs.map { it.title } + listOf("Emoji", "Clipboard") + (if (lying) emptyList() else listOf("Resize Keyboard")) + "Other Keyboards…"
-    private val menuRow get() = minOf(50.3f, (HEAD + m.keysBottom - 76) / menuItems.size) // Less on low screens, so that all of it fits.
+    private val menuRow get() = minOf(50.3f, (lift + m.keysBottom - 76) / menuItems.size) // Less on low screens, so that all of it fits.
     private val menuH get() = 10 + menuItems.size * menuRow + 62
     private val menuY get() = m.keysBottom + 4 - menuH
 
@@ -628,12 +639,12 @@ class BoardView(context: Context, private val host: Host) : View(context) {
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val i = e.actionIndex
         fun x(n: Int) = e.getX(n) / d
-        fun y(n: Int) = e.getY(n) / d - HEAD
+        fun y(n: Int) = e.getY(n) / d - lift
         if (e.actionMasked == MotionEvent.ACTION_DOWN) { speed?.recycle(); speed = VelocityTracker.obtain() }
         speed?.addMovement(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> down(e.getPointerId(i), x(i), y(i))
-            MotionEvent.ACTION_MOVE -> { for (n in 0 until e.pointerCount) touches[e.getPointerId(n)]?.let { t -> if (t.mode == Mode.DRAW) for (h in 0 until e.historySize) t.trace += floatArrayOf(e.getHistoricalX(n, h) / d, e.getHistoricalY(n, h) / d - HEAD) }
+            MotionEvent.ACTION_MOVE -> { for (n in 0 until e.pointerCount) touches[e.getPointerId(n)]?.let { t -> if (t.mode == Mode.DRAW) for (h in 0 until e.historySize) t.trace += floatArrayOf(e.getHistoricalX(n, h) / d, e.getHistoricalY(n, h) / d - lift) }
                 for (n in 0 until e.pointerCount) touches[e.getPointerId(n)]?.let { t -> if (abs(t.x - x(n)) + abs(t.y - y(n)) > .1f) move(t, x(n), y(n)) } }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> touches[e.getPointerId(i)]?.let { up(it, x(i), y(i)) }
             MotionEvent.ACTION_CANCEL -> { shiftHeld = false; reset() }

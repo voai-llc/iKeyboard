@@ -103,7 +103,9 @@ class TwinService : InputMethodService(), Host {
             addView(v, FrameLayout.LayoutParams(-1, -2))
             setOnApplyWindowInsetsListener { f, i ->
                 val n = i.getInsets(WindowInsets.Type.navigationBars())
-                f.setPadding(n.left, 0, n.right, 0)
+                // On its side, a phone can have its buttons or its camera beside the keyboard.
+                val cut = i.getInsets(WindowInsets.Type.displayCutout())
+                f.setPadding(maxOf(n.left, cut.left), 0, maxOf(n.right, cut.right), 0)
                 val dp = resources.displayMetrics.density; val bar = WindowInsets.Type.captionBar()
                 // Someone who wants less room below gets it where the phone does not say if its buttons are there.
                 below = { roomBelow(android.os.Build.VERSION.SDK_INT, i.getInsetsIgnoringVisibility(bar).bottom / dp, i.isVisible(bar),
@@ -114,6 +116,10 @@ class TwinService : InputMethodService(), Host {
         }
     }
 
+    private fun dim() { blur?.let { b ->
+        b.on = settings.on(Settings.GLASS) && settings.blur
+        b.tooSlow = if (settings.blurOpen) ({ settings.slow(); b.on = false }) else null
+    } }
     private var below = { 0f }
     /** True when the phone is set to navigation buttons, and false for gestures or when it does not say. */
     private fun buttonBar(): Boolean {
@@ -137,7 +143,7 @@ class TwinService : InputMethodService(), Host {
         settings.store.getInt("forget", 0).let { if (it != forgot) { forgot = it; learned.values.forEach { l -> l.forget() } } }
         dress(v); v.endSizing()
         glass?.let { g ->
-            g.show(settings.on(Settings.GLASS)); blur?.on = settings.on(Settings.GLASS)
+            g.show(settings.on(Settings.GLASS)); dim()
         }
         // Hides the arrow and keyboard buttons that Android draws over a keyboard (Android 14 and newer).
         window.window?.insetsController?.hide(WindowInsets.Type.captionBar())
@@ -168,6 +174,7 @@ class TwinService : InputMethodService(), Host {
     private val watch = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         val v = view
         if (v != null && started && key == Settings.ASK && settings.takeAsk()) v.resize()
+        if (key == null || key == Settings.BLUR || key == Settings.GLASS) { glass?.show(settings.on(Settings.GLASS)); dim() }
         if (key == Packs.NEWS) { lists.remove(typist.lang); if (!typist.lang.converts) { loadWords(typist.lang); if (started) refresh(late = true) } }
         // null: everything was changed at once.
         if (key == null || key == Settings.ORDER.key) lists[Lang.EN]?.arrange(settings.at(Settings.ORDER))

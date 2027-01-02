@@ -161,7 +161,7 @@ class SetupActivity : Page() {
         title("Look"); picture()
         group("COLORS", "“Match Wallpaper” takes the color your phone made from your wallpaper. With Liquid Glass on, the app behind the keyboard shines through a little.") {
             choice(Settings.COLOR, "The whole keyboard"); choice(Settings.ACCENT, "The return key and other highlights"); choice(Settings.APPEARANCE, "Light, dark, or like your phone")
-            if (android.os.Build.VERSION.SDK_INT >= 33) switch("Liquid Glass", Settings.GLASS)
+            if (android.os.Build.VERSION.SDK_INT >= 33) { switch("Liquid Glass", Settings.GLASS); switch("Live Blur", Settings.BLUR, "Blurs the app behind the keyboard. Turn it off if the keyboard feels slow. Older phones start without it.") }
         }
         group("LETTERS AND KEYS", null) { choice(Settings.CORNERS); choice(Settings.FUNCTION); choice(Settings.LETTERS); switch("Bold Letters", Settings.BOLD); choice(Settings.POPUP, "The bubble that shows the letter you press") }
         group(null, null) { row("Reset Look and Size", "", true) { settings.plain(); build(true) } }
@@ -278,7 +278,7 @@ class SetupActivity : Page() {
     private class Sample(c: Context, private val settings: Settings, private val night: Boolean) : android.widget.FrameLayout(c) {
         private val board = BoardView(c, Nobody)
         init {
-            tag = "sample"; importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            board.free = true; tag = "sample"; importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             addView(board, LayoutParams(-1, -2).apply { topMargin = (-BoardView.HEAD * resources.displayMetrics.density).toInt() }); refresh()
         }
         fun refresh() {
